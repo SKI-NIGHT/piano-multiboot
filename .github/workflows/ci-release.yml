@@ -30,7 +30,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             clang lld llvm make gcc \
-            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross \
             nodejs zip
 
       - name: Fetch upstream libfdt (dtc v1.7.1)
@@ -166,22 +166,22 @@ jobs:
           section = m.group(0).strip() if m else f"## {tag}\n\nPiano MultiBoot {tag} 自动构建发布。"
           sums = Path("build/release-dist/SHA256SUMS.txt").read_text(encoding="utf-8").strip()
 
-          notes = f"""{section}
-
----
-
-### 发布产物说明
-- **`Piano-MultiBoot-Lite-v{ver}.zip`**：纯开源 Magisk / KernelSU / SukiSU 引导助手模块（由 GitHub Actions 从源码自动编译 `selector.bin` 与静态 ARM64 工具，不含第三方闭源固件载荷；安装后可在 WebUI 自由导入 `.uefi` / AuxiliaryOS `.img` / SunUEFI / UniXNU / 裸 `.fd`）。
-- **`piano-multiboot-offline-pc-v{ver}.zip`**：PC 端纯 Python 离线管理工具包（含 `piano_multiboot_offline.py`、`selector.bin`、`policy.json` 与 Linux x86_64 C CLI，仅文件输入/输出，零设备读写）。
-- **`piano-multiboot-cli-arm64-v{ver}.tar.gz`**：Android ARM64 静态二进制（`piano-multiboot-repack` / `piano-multiboot-request`）与 `selector.bin`。
-
-### SHA-256 校验和
-```text
-{sums}
-```
-
-> 特别致谢 **[Project SunUEFI](https://github.com/slwyts/Project-SunUEFI)** 提出的合体 BOOT 与无损还原架构。
-"""
+          notes = "\n".join([
+              section,
+              "",
+              "### 发布产物说明",
+              f"- **`Piano-MultiBoot-Lite-v{ver}.zip`**：纯开源 Magisk / KernelSU / SukiSU 引导助手模块（由 GitHub Actions 从源码自动编译 `selector.bin` 与静态 ARM64 工具，不含第三方闭源固件载荷；安装后可在 WebUI 自由导入 `.uefi` / AuxiliaryOS `.img` / SunUEFI / UniXNU / 裸 `.fd`）。",
+              f"- **`piano-multiboot-offline-pc-v{ver}.zip`**：PC 端纯 Python 离线管理工具包（含 `piano_multiboot_offline.py`、`selector.bin`、`policy.json` 与 Linux x86_64 C CLI，仅文件输入/输出，零设备读写）。",
+              f"- **`piano-multiboot-cli-arm64-v{ver}.tar.gz`**：Android ARM64 静态二进制（`piano-multiboot-repack` / `piano-multiboot-request`）与 `selector.bin`。",
+              "",
+              "### SHA-256 校验和",
+              "```text",
+              sums,
+              "```",
+              "",
+              "> 特别致谢 **[Project SunUEFI](https://github.com/slwyts/Project-SunUEFI)** 提出的合体 BOOT 与无损还原架构。",
+              "",
+          ])
           Path("build/release-notes.md").write_text(notes, encoding="utf-8")
           PY
 
