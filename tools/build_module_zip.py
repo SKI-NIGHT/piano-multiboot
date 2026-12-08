@@ -28,6 +28,14 @@ EXEC_FILES = {
 TEXT_EXTS = {".sh", ".prop", ".html", ".css", ".js", ".json", ".conf"}
 
 PROFILE_META = {
+    "lite": {
+        "zip_prefix": "Piano-MultiBoot-Lite",
+        "name": "Piano 多系统引导助手 (Lite: 纯开源框架 + 自定义 UEFI)",
+        "description": (
+            "Xiaomi Pad 8 Pro (piano) 统一多系统 Pre-UEFI 引导 v2（纯开源精简版，不含第三方系统载荷，"
+            "请在 WebUI 中自行导入 .uefi / AuxiliaryOS / SunUEFI / UniXNU / UEFI .fd；支持 1-6 条目、OTA 在线重装、无损还原）。"
+        ),
+    },
     "dual": {
         "zip_prefix": "Piano-MultiBoot-Dual",
         "name": "Piano 多系统引导助手 (Dual: Android / Windows + 自定义 UEFI)",
@@ -86,11 +94,40 @@ def add_file(zf: zipfile.ZipFile, arcname: str, src: Path, compress: bool = True
     add_bytes(zf, arcname, raw, compress=compress)
 
 
+def stage_lite_payload() -> Path:
+    sel_bin = BUILD / "selector.bin"
+    sel_json = BUILD / "selector.json"
+    if not sel_bin.is_file() or not sel_json.is_file():
+        raise SystemExit(f"missing built selector artifacts: {sel_bin} / {sel_json}")
+    sel_meta = json.loads(sel_json.read_text(encoding="utf-8"))
+    prof_pay = BUILD / "profile-lite" / "payload"
+    prof_pay.mkdir(parents=True, exist_ok=True)
+    (prof_pay / "selector.bin").write_bytes(sel_bin.read_bytes())
+    (prof_pay / "default_entries.conf").write_text(
+        "# Piano MultiBoot v2 default entries (Lite: import UEFI payloads in WebUI)\n",
+        encoding="utf-8",
+    )
+    policy = {
+        "schema_version": 3,
+        "wrapper": "PIANO-MULTIv2+RSTRv1",
+        "profile": "lite",
+        "entry_policy": "mode-a-menu-default",
+        "max_entries": 6,
+        "selector_bytes": sel_meta["bytes"],
+        "selector_memory_bytes": sel_meta["memory_bytes"],
+        "selector_metadata_offset": sel_meta["metadata_offset"],
+        "selector_sha256": sel_meta["sha256"],
+        "builtins": [],
+    }
+    (prof_pay / "policy.json").write_text(json.dumps(policy, indent=2) + "\n", encoding="utf-8")
+    return prof_pay
+
+
 def package_profile(profile: str) -> dict:
     ver, _ = read_module_version()
     pm = PROFILE_META[profile]
     out_zip = BUILD / f"{pm['zip_prefix']}-v{ver}.zip"
-    prof_pay = BUILD / f"profile-{profile}" / "payload"
+    prof_pay = stage_lite_payload() if profile == "lite" else (BUILD / f"profile-{profile}" / "payload")
     if not (prof_pay / "policy.json").is_file():
         raise SystemExit(f"missing staged payload dir: {prof_pay}")
 
@@ -132,7 +169,7 @@ def package_profile(profile: str) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--profile", choices=("dual", "quad", "all"), default="all")
+    ap.add_argument("--profile", choices=("lite", "dual", "quad", "all"), default="all")
     args = ap.parse_args()
 
     profiles = ["dual", "quad"] if args.profile == "all" else [args.profile]

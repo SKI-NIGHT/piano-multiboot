@@ -1,15 +1,17 @@
-BOOTSELECT_CC ?= /home/ubuntu/piano/llvm-21/bin/clang
-BOOTSELECT_LD ?= /home/ubuntu/piano/llvm-21/bin/ld.lld
-BOOTSELECT_OBJCOPY ?= /home/ubuntu/piano/llvm-21/bin/llvm-objcopy
+BOOTSELECT_CC ?= $(shell [ -x /home/ubuntu/piano/llvm-21/bin/clang ] && echo /home/ubuntu/piano/llvm-21/bin/clang || command -v clang)
+BOOTSELECT_LD ?= $(shell [ -x /home/ubuntu/piano/llvm-21/bin/ld.lld ] && echo /home/ubuntu/piano/llvm-21/bin/ld.lld || command -v ld.lld)
+BOOTSELECT_OBJCOPY ?= $(shell [ -x /home/ubuntu/piano/llvm-21/bin/llvm-objcopy ] && echo /home/ubuntu/piano/llvm-21/bin/llvm-objcopy || command -v llvm-objcopy)
 OUT ?= out
 
 MDE_INCLUDE ?= /home/ubuntu/piano/unixnu-research/UniXNU/out/feeds/mu_basecore-8f10084c/MdePkg/Include
 LIBFDT_DIR ?= /home/ubuntu/piano/unixnu-research/UniXNU/out/feeds/mu_basecore-8f10084c/MdePkg/Library/BaseFdtLib/libfdt/libfdt
 
+EXTRA_INC := $(if $(wildcard $(MDE_INCLUDE)),-I$(MDE_INCLUDE) -I$(MDE_INCLUDE)/AArch64,)
+
 COMMON_FLAGS = --target=aarch64-linux-gnu -O2 -std=c11 -ffreestanding -fno-builtin \
         -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables \
         -mgeneral-regs-only -mstrict-align -fshort-wchar -DPIANO_EARLY_SPLASH -DPIANO_EARLY_CHOOSER \
-        -I. -I$(LIBFDT_DIR) -I$(MDE_INCLUDE) -I$(MDE_INCLUDE)/AArch64
+        -I. -I$(LIBFDT_DIR) $(EXTRA_INC)
 
 FLAGS = $(COMMON_FLAGS) -Wall -Wextra -Werror -Wno-misleading-indentation
 FDT_FLAGS = $(COMMON_FLAGS) -include ./libfdt_env.h -Wall -Wno-sign-compare -Wno-unused-parameter

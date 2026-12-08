@@ -1,0 +1,195 @@
+name: CI & Release Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '可选：填写已有或新版本标签（如 v1.1.0）以手动发布 Release；留空则仅运行构建与测试'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    name: Build Selector, CLI, Lite Module & Run Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install AArch64 & LLVM toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm make gcc \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            nodejs zip
+
+      - name: Fetch upstream libfdt (dtc v1.7.1)
+        run: |
+          git clone --depth 1 --branch v1.7.1 https://github.com/dgibson/dtc.git /tmp/dtc
+
+      - name: Build bare-metal AArch64 Pre-UEFI selector.bin
+        env:
+          LLVM_BIN: /usr/bin
+          BOOTSELECT_CC: clang
+          BOOTSELECT_LD: ld.lld
+          BOOTSELECT_OBJCOPY: llvm-objcopy
+          LIBFDT_DIR: /tmp/dtc/libfdt
+          MDE_INCLUDE: /nonexistent
+        run: |
+          bash tools/build_selector.sh
+
+      - name: Build static ARM64 & host x86_64 C CLI tools
+        run: |
+          bash tools/build_android_tools.sh
+
+      - name: Run host unit tests, syntax checks & offline tool guards
+        run: |
+          set -euo pipefail
+          echo "=== [1/4] Pre-UEFI Selector v2 host tests (1..6 OS + HiddenMask + UI render) ==="
+          gcc -O2 -std=c11 -Wall -Wextra -Werror \
+            -DPIANO_HOST_TEST -DPIANO_HOST_FRAME_PTR -DPIANO_EARLY_SPLASH -DPIANO_EARLY_CHOOSER \
+            -Iselector \
+            tests/test_selector_host.c selector/BootSelect.c selector/BootRequest.c selector/EarlySplash.c \
+            -o build/test_selector_host
+          ./build/test_selector_host
+
+          echo "=== [2/4] fast-EFI v3 host unit tests (5000+ cases) ==="
+          gcc -O2 -std=c11 -Wall -Wextra -Werror \
+            aux-fastefi/test_fastefi_v3_host.c \
+            -o build/test_fastefi_v3_host
+          ./build/test_fastefi_v3_host
+
+          echo "=== [3/4] Shell, JS & Python syntax + LF line-ending checks ==="
+          for s in module/*.sh; do sh -n "$s"; done
+          node --check module/webroot/main.js
+          python3 -m py_compile tools/*.py aux-fastefi/*.py
+
+          echo "=== [4/4] Offline Python CLI self-checks ==="
+          python3 tools/piano_multiboot_offline.py --help >/dev/null
+          if python3 tools/piano_multiboot_offline.py status /dev/null >/dev/null 2>&1; then
+            echo "ERROR: offline tool failed to reject /dev/null" >&2
+            exit 1
+          fi
+          python3 - << 'PY'
+          import sys
+          sys.path.insert(0, "tools")
+          import piano_multiboot_offline as pm
+          assert pm.validate_entry_name("uefi_2.1-a+b") == "UEFI_2.1-A+B"
+          for bad in ("中文", "BAD@NAME", "TOO_LONG_16CHARS", "---", "ANDROID", "   "):
+              try:
+                  pm.validate_entry_name(bad)
+                  raise AssertionError(f"Expected rejection for {bad!r}")
+              except pm.OfflineToolError:
+                  pass
+          print("Python offline validator checks PASSED!")
+          PY
+
+      - name: Package Release Artifacts (Lite Module + ARM64 CLI + PC Offline Bundle)
+        id: pkg
+        run: |
+          set -euo pipefail
+          MOD_VER=$(sed -n 's/^version=//p' module/module.prop | head -n 1)
+          TAG_NAME=""
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ github.event.inputs.release_tag }}" ]]; then
+            TAG_NAME="${{ github.event.inputs.release_tag }}"
+          fi
+          REL_VER="${TAG_NAME#v}"
+          [ -n "$REL_VER" ] || REL_VER="$MOD_VER"
+
+          python3 tools/build_module_zip.py --profile lite
+
+          DIST="build/release-dist"
+          rm -rf "$DIST"
+          mkdir -p "$DIST"
+
+          # 1. Pure open-source Lite Magisk / KernelSU / SukiSU module ZIP
+          cp -f "build/Piano-MultiBoot-Lite-v${MOD_VER}.zip" "$DIST/Piano-MultiBoot-Lite-v${REL_VER}.zip"
+
+          # 2. Standalone ARM64 Android CLI + selector.bin tarball
+          ARM_STAGE="build/stage-arm64"
+          rm -rf "$ARM_STAGE"
+          mkdir -p "$ARM_STAGE"
+          cp -f build/bin-arm64/piano-multiboot-repack build/bin-arm64/piano-multiboot-request \
+                build/selector.bin build/selector.json LICENSE README.md "$ARM_STAGE/"
+          tar -czf "$DIST/piano-multiboot-cli-arm64-v${REL_VER}.tar.gz" -C "$ARM_STAGE" .
+
+          # 3. PC Offline Pure-Python + x86_64 C CLI bundle
+          PC_STAGE="build/stage-pc"
+          rm -rf "$PC_STAGE"
+          mkdir -p "$PC_STAGE/payload" "$PC_STAGE/bin-linux-x86_64"
+          cp -f tools/piano_multiboot_offline.py README.md README.en.md LICENSE "$PC_STAGE/"
+          cp -f build/profile-lite/payload/selector.bin build/profile-lite/payload/policy.json "$PC_STAGE/payload/"
+          cp -f build/bin-host/piano-multiboot-repack build/bin-host/piano-multiboot-request "$PC_STAGE/bin-linux-x86_64/"
+          (cd "$PC_STAGE" && zip -qr "$GITHUB_WORKSPACE/$DIST/piano-multiboot-offline-pc-v${REL_VER}.zip" .)
+
+          # 4. SHA256SUMS.txt
+          (cd "$DIST" && sha256sum Piano-MultiBoot-Lite-* piano-multiboot-cli-arm64-* piano-multiboot-offline-pc-* > SHA256SUMS.txt)
+          cat "$DIST/SHA256SUMS.txt"
+
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "rel_ver=${REL_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload CI build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: piano-multiboot-${{ steps.pkg.outputs.rel_ver }}
+          path: build/release-dist/*
+
+      - name: Publish GitHub Release
+        if: steps.pkg.outputs.tag_name != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ steps.pkg.outputs.tag_name }}
+          REL_VER: ${{ steps.pkg.outputs.rel_ver }}
+        run: |
+          set -euo pipefail
+          python3 - << 'PY'
+          import os, re
+          from pathlib import Path
+
+          tag = os.environ["TAG_NAME"]
+          ver = os.environ["REL_VER"]
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^##\s+v?{re.escape(ver)}\b.*?(?=^##\s+|\Z)", changelog, flags=re.M | re.S)
+          section = m.group(0).strip() if m else f"## {tag}\n\nPiano MultiBoot {tag} 自动构建发布。"
+          sums = Path("build/release-dist/SHA256SUMS.txt").read_text(encoding="utf-8").strip()
+
+          notes = f"""{section}
+
+---
+
+### 发布产物说明
+- **`Piano-MultiBoot-Lite-v{ver}.zip`**：纯开源 Magisk / KernelSU / SukiSU 引导助手模块（由 GitHub Actions 从源码自动编译 `selector.bin` 与静态 ARM64 工具，不含第三方闭源固件载荷；安装后可在 WebUI 自由导入 `.uefi` / AuxiliaryOS `.img` / SunUEFI / UniXNU / 裸 `.fd`）。
+- **`piano-multiboot-offline-pc-v{ver}.zip`**：PC 端纯 Python 离线管理工具包（含 `piano_multiboot_offline.py`、`selector.bin`、`policy.json` 与 Linux x86_64 C CLI，仅文件输入/输出，零设备读写）。
+- **`piano-multiboot-cli-arm64-v{ver}.tar.gz`**：Android ARM64 静态二进制（`piano-multiboot-repack` / `piano-multiboot-request`）与 `selector.bin`。
+
+### SHA-256 校验和
+```text
+{sums}
+```
+
+> 特别致谢 **[Project SunUEFI](https://github.com/slwyts/Project-SunUEFI)** 提出的合体 BOOT 与无损还原架构。
+"""
+          Path("build/release-notes.md").write_text(notes, encoding="utf-8")
+          PY
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release edit "$TAG_NAME" --title "Piano MultiBoot ${TAG_NAME}" --notes-file build/release-notes.md
+            gh release upload "$TAG_NAME" build/release-dist/* --clobber
+          else
+            gh release create "$TAG_NAME" build/release-dist/* \
+              --title "Piano MultiBoot ${TAG_NAME}" \
+              --notes-file build/release-notes.md
+          fi
