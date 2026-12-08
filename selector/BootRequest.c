@@ -1,0 +1,75 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+#include "BootRequest.h"
+
+static uint32_t Le32(const uint8_t *P) {
+  return (uint32_t)P[0] | ((uint32_t)P[1] << 8) | ((uint32_t)P[2] << 16) | ((uint32_t)P[3] << 24);
+}
+static uint64_t Le64(const uint8_t *P) { return Le32(P) | ((uint64_t)Le32(P + 4) << 32); }
+
+uint32_t PianoBootRequestCrc32(const void *Record) {
+  const uint8_t *P = Record;
+  uint32_t Crc = UINT32_MAX;
+  unsigned I, Bit;
+  if (!P) return 0;
+  for (I = 0; I < PIANO_BOOT_REQUEST_RECORD_BYTES; ++I) {
+    Crc ^= (I >= 36 && I < 40) ? 0U : P[I];
+    for (Bit = 0; Bit < 8; ++Bit) Crc = (Crc >> 1) ^ (0xEDB88320U & (0U - (Crc & 1U)));
+  }
+  return ~Crc;
+}
+
+static int Valid(const uint8_t *P, const uint8_t Generation[16],
+                 uint64_t *Sequence, unsigned *Target, uint32_t *HiddenMask) {
+  static const uint8_t Magic[16] = "PIANO-NEXTv1\0\0\0";
+  unsigned I, Nonzero = 0;
+  for (I = 0; I < 16; ++I) {
+    if (P[I] != Magic[I] || P[40 + I] != Generation[I]) return 0;
+    Nonzero |= Generation[I];
+  }
+  uint32_t Ver = Le32(P + 16);
+  if (!Nonzero || (Ver != 1U && Ver != 2U) || Le32(P + 20) != PIANO_BOOT_REQUEST_RECORD_BYTES ||
+      Le32(P + 32) > PIANO_BOOT_REQUEST_MAX || Le32(P + 36) != PianoBootRequestCrc32(P)) return 0;
+  uint32_t HMask = 0U;
+  if (Ver == 1U) {
+    for (I = 56; I < 64; ++I) if (P[I]) return 0;
+  } else {
+    HMask = Le32(P + 56) & ~1U; /* Bit 0 (Android) can never be hidden */
+    if (Le32(P + 60) != 0U) return 0;
+  }
+  *Sequence = Le64(P + 24);
+  *Target = Le32(P + 32);
+  *HiddenMask = HMask;
+  return *Sequence || (*Target == PIANO_BOOT_REQUEST_MENU && HMask == 0U);
+}
+
+void PianoBootRequestRead(const void *Pages, const uint8_t Generation[16],
+                          unsigned *TargetOut, uint32_t *HiddenMaskOut) {
+  const uint8_t *P = Pages;
+  uint64_t Sequence[2] = {0, 0};
+  unsigned Target[2] = {0, 0};
+  uint32_t Hidden[2] = {0, 0};
+  int First, Second;
+  if (TargetOut) *TargetOut = PIANO_BOOT_REQUEST_MENU;
+  if (HiddenMaskOut) *HiddenMaskOut = 0U;
+  if (!P || !Generation) return;
+  First = Valid(P, Generation, &Sequence[0], &Target[0], &Hidden[0]);
+  Second = Valid(P + PIANO_BOOT_REQUEST_PAGE_BYTES, Generation, &Sequence[1], &Target[1], &Hidden[1]);
+  unsigned Pick = 0U;
+  if (!First && !Second) return;
+  if (!First) Pick = 1U;
+  else if (!Second) Pick = 0U;
+  else if (Sequence[0] == Sequence[1]) {
+    if (Target[0] != Target[1] || Hidden[0] != Hidden[1]) return;
+    Pick = 0U;
+  } else {
+    Pick = (Sequence[1] > Sequence[0]) ? 1U : 0U;
+  }
+  if (TargetOut) *TargetOut = Target[Pick];
+  if (HiddenMaskOut) *HiddenMaskOut = Hidden[Pick];
+}
+
+unsigned PianoBootRequestSelect(const void *Pages, const uint8_t Generation[16]) {
+  unsigned T = PIANO_BOOT_REQUEST_MENU;
+  PianoBootRequestRead(Pages, Generation, &T, 0);
+  return T;
+}

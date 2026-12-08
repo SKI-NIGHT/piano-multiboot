@@ -1,0 +1,1494 @@
+'use strict';
+
+const MODULE_ACTION = '/system/bin/sh /data/adb/modules/piano_multiboot/action.sh';
+
+const I18N = {
+  zh: {
+    subtitle: 'Xiaomi Pad 8 Pro · MultiBoot v2',
+    reading: '正在读取状态…',
+    deepChecking: '后台校验 OTA / 完整性…',
+    slotPrefix: '槽位 ',
+    bootCapLbl: 'BOOT 分区空间 (96 MB)',
+    bootTitle: '开机方式',
+    optMenu: '多系统选单',
+    optMenuDesc: '5 秒自动进 Android · 按住音量键显示全部条目',
+    directPrefix: '直进 ',
+    directDesc: '开机按住音量键可回选单',
+    directHiddenDesc: '选单已隐藏（直进仍有效 · 按住音量键可显示）',
+    saveOnly: '保存',
+    saveReboot: '保存并重启',
+    entriesTitle: '系统条目与 UEFI 管理',
+    entriesSub: '增删条目、瞬时显示/隐藏、统一升级任意 UEFI / AuxOS',
+    entriesSubStaging: '安装前可自由增删内置或自定义 UEFI（已选 {count} 项 · 约 {size}，暂不写入 BOOT）',
+    entriesSubStagingEmpty: '尚未选择任何 UEFI 条目，点击下方内置预设或右上角「+ 新增」添加',
+    inlineBuiltinsLbl: '可选内置引导（点击加入）',
+    addEntryBtn: '+ 新增',
+    androidFixedDesc: '原厂 Android GKI 内核 · 始终包含',
+    builtinTag: '内置默认',
+    hiddenTag: '已隐藏',
+    stagedTag: '待安装',
+    bootEmptyTitle: '当前为原厂 Android 引导',
+    bootEmptyDesc: '尚未安装多系统引导到 BOOT；安装完成后此处将自动同步已装入的系统条目',
+    chipStagedCount: '待装 {n} UEFI',
+    chipStagedEmpty: '未选 UEFI',
+    actHide: '在选单中隐藏',
+    actShow: '在选单中显示',
+    actUpgrade: '升级 UEFI 镜像',
+    actReset: '恢复默认',
+    actRemove: '移除条目',
+    addModalTitle: '新增 OS / UEFI 条目',
+    builtinsLbl: '快速添加内置预设',
+    customUefiLbl: '或导入自定义 UEFI / AuxOS 镜像',
+    customUefiHint: '自动识别 .uefi / AuxiliaryOS .img / SunUEFI / UniXNU / 裸 UEFI .fd（自动附加 BootShim）',
+    pickFileBtn: '从存储选择文件…',
+    entryNameLbl: '卡片名称 (最多15字符)',
+    entryNameHint: '仅支持 1~15 位英文、数字、空格及 - _ . +',
+    nameErrEmpty: '条目名称不能为空',
+    nameErrChars: '仅支持英文、数字、空格及 - _ . +（开机选单仅内置 ASCII 矢量字库）',
+    nameErrAlnum: '至少需要包含一个英文字母或数字',
+    nameErrLen: '条目名称不能超过 15 个字符',
+    nameErrReserved: '名称 ANDROID 已保留给默认 Android 系统',
+    nameErrDup: '已存在同名条目「{name}」，请换一个名称',
+    entryIconLbl: '图标样式',
+    directWinOpt: '选 Windows 后自动直进系统',
+    confirmAddBtn: '写入并添加到 BOOT',
+    confirmAddStagedBtn: '加入待安装列表',
+    upgModalTitle: '升级条目 · {name}',
+    upgHint: '自动识别并转换为统一 PIANO-UEFIv1 格式后替换当前条目',
+    applyUpgBtn: '应用升级',
+    applyUpgStagedBtn: '替换待安装条目',
+    restoreBtn: '还原原厂 BOOT',
+    restoreDesc: '恢复未修改的官方启动引导',
+    pickerTitle: '选择 UEFI / 系统镜像',
+    dirDownload: 'Download',
+    dirInternal: '内部存储',
+    parentDir: '返回上一级',
+    dirEmpty: '此目录暂无 .uefi / .img / .bin / .fd 文件',
+    dirLoading: '正在读取目录…',
+    cancel: '取消',
+    confirm: '确认',
+    stReady: '多系统 v2 已就绪',
+    stStock: '当前为原厂引导',
+    stMigrate: '检测到旧版引导（可无损升级）',
+    stMismatch: '内核不一致，请先重启',
+    stForeign: '存在不支持的外部引导',
+    routeMenu: '多系统选单',
+    routeNone: '未安装',
+    otaPreTitle: '发现待重启更新 ({slot})',
+    otaPreDesc: '重启前预装，更新后无缝保留多系统',
+    otaPreBtn: '预装到 {slot}',
+    otaPrePatchedTitle: '新槽位 ({slot}) 已就绪',
+    otaPrePatchedDesc: '现在可直接重启进入新版系统',
+    otaInProgTitle: '系统更新写入中 ({slot})…',
+    otaInProgDesc: '请等系统提示重启后再点刷新',
+    otaPostTitle: '系统已更新为原厂引导',
+    otaPostDesc: '一键重新安装多系统引导',
+    otaPostBtn: '一键恢复',
+    otaNotInstTitle: '尚未安装多系统引导',
+    otaNotInstDesc: '可在下方自由选择内置或自定义 UEFI，确认后一键写入槽位 {slot}',
+    otaNotInstEmptyDesc: '请先在下方至少选择一个内置或自定义 UEFI 条目后再安装',
+    otaNotInstBtn: '立即安装',
+    otaMigTitle: '可一键升级为 MultiBoot v2',
+    otaMigDesc: '已校验原厂内核，无需电脑即可无损升级',
+    otaMigBtn: '立即升级',
+    otaCoreTitle: '多系统核心或条目表待同步',
+    otaCoreDesc: '一键写入最新核心与条目配置',
+    otaCoreBtn: '立即同步',
+    installTitle: '安装 / 同步 MultiBoot v2？',
+    installBody: '将保留当前 Android 原厂内核并写入最新条目表，写入后自动 96 MB 读回校验。',
+    installFirstTitle: '安装 MultiBoot v2 到槽位 {slot}？',
+    installFirstBody: '将保留当前 Android 原厂内核并写入已选 {count} 个 UEFI 条目（{names}），写入后自动 96 MB 读回校验。',
+    installInactTitle: '预装到非活动槽位 ({slot})？',
+    installInactBody: '不影响当前运行槽位，完成后即可放心重启更新。',
+    addBuiltinTitle: '添加内置条目 {name}？',
+    addBuiltinBody: '将把 {name} 写入 BOOT 分区并自动校验。',
+    removeTitle: '移除条目 {name}？',
+    removeBody: '将从 BOOT 中移除该 UEFI 载荷并释放空间（可随时重新添加）。',
+    resetTitle: '恢复 {name} 内置默认？',
+    resetBody: '将移除自定义镜像并切回模块内置默认 UEFI。',
+    restoreTitle: '还原原厂 BOOT？',
+    restoreBody: '将移除多系统选单，恢复为未修改的官方引导。',
+    validating: '正在统一检测 UEFI / 镜像格式…',
+    validPrefix: '✓ 已识别 · ',
+    invalidPrefix: '✕ 无法识别：',
+    bootshimNote: ' · 自动附加 432B BootShim',
+    working: '正在处理，请勿断电…',
+    savedOk: '启动方式已保存',
+    hiddenOk: '已更新选单显示状态',
+    addedOk: '已添加新条目并写入 BOOT',
+    upgradedOk: '条目 UEFI 已升级完成',
+    removedOk: '已移除条目并释放 BOOT 空间',
+    resetOk: '已恢复内置默认',
+    stagedAddedOk: '已加入待安装列表',
+    stagedRemovedOk: '已从待安装列表移除',
+    stagedUpgradedOk: '已更新待安装条目',
+    stagedResetOk: '已恢复待安装内置默认',
+    rebooting: '正在重启…',
+    installOk: 'MultiBoot v2 已就绪',
+    installInactOk: '新槽位 {slot} 已预装完成，可以重启了',
+    restoreOk: '已还原原厂 BOOT',
+    needManager: '请在 KernelSU / SukiSU / Magisk 中打开',
+    timeout: '操作超时，请重试',
+    failed: '操作失败',
+    progWorkingBtn: '处理中，请勿断电…',
+    progDoneBtn: '完成',
+    progCloseBtn: '关闭',
+    progInit: '正在初始化操作…',
+    progOpSave: '保存开机方式',
+    progOpReboot: '保存开机方式并重启',
+    progOpVis: '切换选单显示状态',
+    progOpAdd: '新增系统条目',
+    progOpUpg: '升级系统条目',
+    progOpReset: '恢复默认条目',
+    progOpRemove: '移除系统条目',
+    progOpInstall: '安装 / 同步 MultiBoot v2',
+    progOpInact: '预装非活动槽位 ({slot})',
+    progOpRestore: '还原原厂 BOOT',
+  },
+  en: {
+    subtitle: 'Xiaomi Pad 8 Pro · MultiBoot v2',
+    reading: 'Loading…',
+    deepChecking: 'Checking OTA & integrity…',
+    slotPrefix: 'Slot ',
+    bootCapLbl: 'BOOT Partition Space (96 MB)',
+    bootTitle: 'Boot Mode',
+    optMenu: 'Multi-Boot Menu',
+    optMenuDesc: 'Auto Android in 5s · Hold Volume key to reveal all',
+    directPrefix: 'Direct ',
+    directDesc: 'Hold Volume key at boot for menu',
+    directHiddenDesc: 'Hidden in menu (direct boot still works · hold Vol for all)',
+    saveOnly: 'Save',
+    saveReboot: 'Save & Reboot',
+    entriesTitle: 'OS Entries & Unified UEFI Manager',
+    entriesSub: 'Add/remove entries, instant show/hide, upgrade any UEFI / AuxOS',
+    entriesSubStaging: 'Pick built-in or custom UEFI before install ({count} selected · ~{size}, not flashed yet)',
+    entriesSubStagingEmpty: 'No UEFI entries selected yet. Tap a built-in preset below or "+ Add".',
+    inlineBuiltinsLbl: 'Available Built-in UEFI (Tap to Add)',
+    addEntryBtn: '+ Add',
+    androidFixedDesc: 'Stock Android GKI kernel · Always included',
+    builtinTag: 'Built-in',
+    hiddenTag: 'Hidden',
+    stagedTag: 'Staged',
+    bootEmptyTitle: 'Running Stock Android BOOT',
+    bootEmptyDesc: 'MultiBoot is not installed yet. Boot targets will sync automatically after installation.',
+    chipStagedCount: '{n} UEFI staged',
+    chipStagedEmpty: 'No UEFI selected',
+    actHide: 'Hide from menu',
+    actShow: 'Show in menu',
+    actUpgrade: 'Upgrade UEFI image',
+    actReset: 'Reset to default',
+    actRemove: 'Remove entry',
+    addModalTitle: 'Add OS / UEFI Entry',
+    builtinsLbl: 'Quick Add Built-in Preset',
+    customUefiLbl: 'Or Import Custom UEFI / AuxOS File',
+    customUefiHint: 'Auto-detects .uefi / AuxiliaryOS .img / SunUEFI / UniXNU / raw UEFI .fd (auto BootShim)',
+    pickFileBtn: 'Choose File from Storage…',
+    entryNameLbl: 'Card Name (max 15 chars)',
+    entryNameHint: '1–15 ASCII chars: A–Z, 0–9, space, - _ . +',
+    nameErrEmpty: 'Entry name cannot be empty',
+    nameErrChars: 'Allowed: A–Z, 0–9, space, - _ . + (Pre-UEFI uses ASCII vector font)',
+    nameErrAlnum: 'Must include at least one letter or digit',
+    nameErrLen: 'Name cannot exceed 15 characters',
+    nameErrReserved: '"ANDROID" is reserved for Entry 0',
+    nameErrDup: 'Entry "{name}" already exists',
+    entryIconLbl: 'Icon Style',
+    directWinOpt: 'Auto-boot Windows on selection',
+    confirmAddBtn: 'Import & Write to BOOT',
+    confirmAddStagedBtn: 'Add to Install Queue',
+    upgModalTitle: 'Upgrade Entry · {name}',
+    upgHint: 'Auto-detects and converts to unified PIANO-UEFIv1 container',
+    applyUpgBtn: 'Apply Upgrade',
+    applyUpgStagedBtn: 'Update Staged Entry',
+    restoreBtn: 'Restore Stock BOOT',
+    restoreDesc: 'Remove MultiBoot and restore stock image',
+    pickerTitle: 'Choose UEFI / OS Image',
+    dirDownload: 'Download',
+    dirInternal: 'Storage',
+    parentDir: 'Parent Folder',
+    dirEmpty: 'No .uefi / .img / .bin / .fd files here',
+    dirLoading: 'Loading folder…',
+    cancel: 'Cancel',
+    confirm: 'Confirm',
+    stReady: 'MultiBoot v2 Ready',
+    stStock: 'Stock BOOT',
+    stMigrate: 'Legacy Boot Detected',
+    stMismatch: 'Kernel Mismatch — Reboot First',
+    stForeign: 'Unsupported External Wrapper',
+    routeMenu: 'Multi-Boot Menu',
+    routeNone: 'Not Installed',
+    otaPreTitle: 'Pending OTA Update ({slot})',
+    otaPreDesc: 'Patch before rebooting to keep MultiBoot',
+    otaPreBtn: 'Patch {slot}',
+    otaPrePatchedTitle: 'New Slot ({slot}) Ready',
+    otaPrePatchedDesc: 'Safe to reboot into updated OS now',
+    otaInProgTitle: 'OTA Installing ({slot})…',
+    otaInProgDesc: 'Wait until system prompts to reboot',
+    otaPostTitle: 'Stock BOOT After Update',
+    otaPostDesc: 'Restore MultiBoot in one tap',
+    otaPostBtn: 'Restore Now',
+    otaNotInstTitle: 'MultiBoot Not Installed Yet',
+    otaNotInstDesc: 'Choose built-in or custom UEFI entries below, then install to slot {slot}',
+    otaNotInstEmptyDesc: 'Select or add at least one UEFI entry below before installing',
+    otaNotInstBtn: 'Install Now',
+    otaMigTitle: 'Ready to Upgrade to MultiBoot v2',
+    otaMigDesc: 'Stock kernel verified; lossless upgrade without PC',
+    otaMigBtn: 'Upgrade Now',
+    otaCoreTitle: 'MultiBoot Sync Available',
+    otaCoreDesc: 'Write latest core & entry table',
+    otaCoreBtn: 'Sync Now',
+    installTitle: 'Install / Sync MultiBoot v2?',
+    installBody: 'Wraps stock BOOT with 96 MB readback verification.',
+    installFirstTitle: 'Install MultiBoot v2 to Slot {slot}?',
+    installFirstBody: 'Wraps stock Android kernel with {count} selected UEFI entries ({names}) and verifies full 96 MB readback.',
+    installInactTitle: 'Patch Inactive Slot ({slot})?',
+    installInactBody: 'Active slot stays untouched. Safe to reboot after.',
+    addBuiltinTitle: 'Add Built-in {name}?',
+    addBuiltinBody: 'Adds {name} into BOOT with readback verification.',
+    removeTitle: 'Remove {name}?',
+    removeBody: 'Removes this UEFI payload from BOOT and frees space.',
+    resetTitle: 'Reset {name} to Default?',
+    resetBody: 'Removes custom image and restores module built-in UEFI.',
+    restoreTitle: 'Restore Stock BOOT?',
+    restoreBody: 'Removes MultiBoot and restores original stock BOOT.',
+    validating: 'Inspecting UEFI / OS image…',
+    validPrefix: '✓ Valid · ',
+    invalidPrefix: '✕ Invalid: ',
+    bootshimNote: ' · Auto-prepends 432B BootShim',
+    working: 'Processing, keep device powered…',
+    savedOk: 'Boot mode saved',
+    hiddenOk: 'Menu visibility updated',
+    addedOk: 'Entry added and written to BOOT',
+    upgradedOk: 'Entry UEFI upgraded',
+    removedOk: 'Entry removed and BOOT space freed',
+    resetOk: 'Restored built-in default',
+    stagedAddedOk: 'Added to install queue',
+    stagedRemovedOk: 'Removed from install queue',
+    stagedUpgradedOk: 'Staged entry updated',
+    stagedResetOk: 'Staged entry reset to default',
+    rebooting: 'Rebooting…',
+    installOk: 'MultiBoot v2 ready',
+    installInactOk: 'Slot {slot} patched — ready to reboot',
+    restoreOk: 'Stock BOOT restored',
+    needManager: 'Open inside KernelSU / SukiSU / Magisk',
+    timeout: 'Timed out',
+    failed: 'Action failed',
+    progWorkingBtn: 'Processing, keep powered…',
+    progDoneBtn: 'Done',
+    progCloseBtn: 'Close',
+    progInit: 'Initializing operation…',
+    progOpSave: 'Saving Boot Mode',
+    progOpReboot: 'Saving Boot Mode & Rebooting',
+    progOpVis: 'Updating Menu Visibility',
+    progOpAdd: 'Adding OS / UEFI Entry',
+    progOpUpg: 'Upgrading Entry UEFI',
+    progOpReset: 'Resetting Entry to Default',
+    progOpRemove: 'Removing OS Entry',
+    progOpInstall: 'Installing / Syncing MultiBoot v2',
+    progOpInact: 'Patching Inactive Slot ({slot})',
+    progOpRestore: 'Restoring Stock BOOT',
+  }
+};
+
+const ICON_SVG = {
+  menu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7.5" height="16" rx="2"/><rect x="13.5" y="4" width="7.5" height="16" rx="2"/></svg>',
+  android: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2.5" width="14" height="19" rx="3"/><line x1="10" y1="18" x2="14" y2="18"/></svg>',
+  windows: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 4.5l8-1.1v7.8H3V4.5zm9-1.2L21 2v9.2h-9V3.3zM3 12.2h8v7.8l-8-1.1v-6.7zm9 0h9V21.5l-9-1.3v-8z"/></svg>',
+  linux: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><polyline points="7 9 11 12 7 15"/><line x1="13" y1="15" x2="17" y2="15"/></svg>',
+  macos: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/></svg>',
+  uefi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>',
+};
+
+const SVG_EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+const SVG_EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+const SVG_UPGRADE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>';
+const SVG_RESET = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>';
+const SVG_TRASH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
+const SVG_FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
+const SVG_UP = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>';
+const SVG_FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+
+const ICON_CLS = { menu: 'menu-ic', android: 'and-ic', windows: 'win-ic', linux: 'lin-ic', macos: 'mac-ic', uefi: 'uefi-ic' };
+const ICON_ACCENT = { android: '3DDC84', windows: '38BDF8', linux: 'F59E0B', macos: '60A5FA', uefi: 'A855F7' };
+const KIND_LABEL = { android: 'GKI', auxos: 'AUXOS', uefi_sunuefi: 'SUNUEFI', uefi_raw: 'UEFI' };
+
+let lang = (navigator.language || '').toLowerCase().startsWith('en') ? 'en' : 'zh';
+let cbCounter = 0;
+let curStatus = null;
+let selectedTarget = 'menu'; /* 'menu' or 'entry:0'..'entry:5' */
+let busy = false;
+let deepLoading = false;
+let pendingModalFn = null;
+let pendingOtaFn = null;
+let curBrowseDir = '/sdcard/Download';
+let pickerCallback = null;
+
+/* Add Entry modal state */
+let addFile = null; /* { path, name, info } */
+let addSelectedIcon = 'uefi';
+
+/* Upgrade Entry modal state */
+let upgTarget = null; /* { id, name, icon, path, fileName, info } */
+
+const $ = (id) => document.getElementById(id);
+const t = (k) => (I18N[lang] && I18N[lang][k]) || k;
+const fmt = (k, map) => {
+  let s = t(k);
+  Object.keys(map || {}).forEach((key) => { s = s.replace(new RegExp('\\{' + key + '\\}', 'g'), map[key]); });
+  return s;
+};
+const fmtSize = (b) => {
+  const n = Number(b || 0);
+  return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1024).toFixed(0) + ' KB';
+};
+
+function shellQuote(s) {
+  return "'" + String(s).replace(/'/g, "'\\''") + "'";
+}
+
+function showToast(msg, kind) {
+  const el = $('toast');
+  if (!msg) { el.className = 'toast hidden'; el.textContent = ''; return; }
+  el.className = 'toast' + (kind ? ' ' + kind : '');
+  el.textContent = msg;
+}
+
+function execAction(action, ...args) {
+  if (!window.ksu || typeof window.ksu.exec !== 'function') {
+    return Promise.reject(new Error(t('needManager')));
+  }
+  let cmd = MODULE_ACTION + ' ' + action;
+  args.forEach((a) => {
+    if (a !== undefined && a !== null) cmd += ' ' + shellQuote(a);
+  });
+  return new Promise((resolve, reject) => {
+    const cb = 'piano_mb_cb_' + (++cbCounter);
+    const ms = (action === 'fast-status' || action === 'quick-status' || action === 'browse-dir' || action === 'set-hidden' || action === 'switch' || action === 'start-op' || action === 'poll-op') ? 15000 : 180000;
+    const timer = setTimeout(() => { delete window[cb]; reject(new Error(t('timeout'))); }, ms);
+    window[cb] = (code, stdout, stderr) => {
+      clearTimeout(timer);
+      delete window[cb];
+      const text = String(stdout || '').trim();
+      if (Number(code) !== 0) {
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed && typeof parsed.valid === 'boolean') { resolve(parsed); return; }
+        } catch (_) {}
+        reject(new Error(String(stderr || text || t('failed')).trim()));
+        return;
+      }
+      try { resolve(JSON.parse(text)); }
+      catch (_) { reject(new Error(text || t('failed'))); }
+    };
+    const run = () => {
+      try { window.ksu.exec(cmd, '{}', cb); }
+      catch (e) { clearTimeout(timer); delete window[cb]; reject(e); }
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(run));
+    else run();
+  });
+}
+
+function setBusy(v) {
+  busy = v;
+  renderState();
+}
+
+function applyI18n() {
+  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+  $('btn-lang').textContent = lang === 'zh' ? 'EN' : '中文';
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    const k = el.getAttribute('data-i18n');
+    if (I18N[lang][k]) el.textContent = I18N[lang][k];
+  });
+  renderState();
+}
+
+function installedEntries(st) {
+  if (!st || !st.wrapped || !Array.isArray(st.entries)) return [];
+  return st.entries;
+}
+
+function mergedEntries(st) {
+  if (!st) return [];
+  const live = installedEntries(st);
+  const cfgs = Array.isArray(st.config_entries) ? st.config_entries : [];
+  if (st.wrapped && live.length > 0) {
+    return live.map((e) => {
+      const cfg = e.id > 0 ? cfgs.find((c) => c.id === e.id) : null;
+      return Object.assign({}, e, {
+        key: cfg ? cfg.key : (e.id === 0 ? 'android' : 'e' + e.id),
+        is_custom: cfg ? !!cfg.is_custom : false,
+        has_builtin: cfg ? !!cfg.has_builtin : false,
+        source_label: cfg ? cfg.source_label : 'builtin',
+        staged: false,
+      });
+    });
+  }
+  /* Not wrapped yet: show Android + editable staging queue from config_entries */
+  const out = [{ id: 0, key: 'android', name: 'ANDROID', kind: 'android', icon: 'android', accent: '#3ddc84', hidden: false, payload_bytes: 0, staged: false }];
+  cfgs.forEach((c) => {
+    out.push({
+      id: c.id, key: c.key, name: c.name, kind: 'uefi_raw', icon: c.icon, accent: c.accent,
+      hidden: false, payload_bytes: c.bytes || 0,
+      is_custom: !!c.is_custom, has_builtin: !!c.has_builtin, source_label: c.source_label || 'builtin',
+      staged: true,
+    });
+  });
+  return out;
+}
+
+function renderBootModes(st) {
+  const grid = $('mode-grid');
+  grid.innerHTML = '';
+  const live = installedEntries(st);
+
+  /* Boot mode list is strictly bound to entries actually installed in BOOT */
+  if (!st || !st.wrapped || live.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'mode-empty';
+    empty.innerHTML =
+      '<div class="tile-icon and-ic" aria-hidden="true">' + ICON_SVG.android + '</div>' +
+      '<div class="tile-copy"><strong></strong><span></span></div>';
+    empty.querySelector('strong').textContent = t('bootEmptyTitle');
+    empty.querySelector('span').textContent = t('bootEmptyDesc');
+    grid.appendChild(empty);
+    return;
+  }
+
+  /* Ensure selectedTarget still exists in live BOOT entries */
+  if (selectedTarget !== 'menu' && !live.some((e) => ('entry:' + e.id) === selectedTarget)) {
+    selectedTarget = 'menu';
+  }
+
+  const disabled = busy || !st.wrapped;
+
+  const makeTile = (targetKey, iconKey, title, desc) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mode-tile';
+    btn.setAttribute('role', 'radio');
+    btn.setAttribute('data-target', targetKey);
+    btn.setAttribute('aria-checked', selectedTarget === targetKey ? 'true' : 'false');
+    btn.disabled = disabled;
+    const ic = ICON_SVG[iconKey] || ICON_SVG.uefi;
+    const cls = ICON_CLS[iconKey] || 'uefi-ic';
+    btn.innerHTML =
+      '<div class="tile-icon ' + cls + '" aria-hidden="true">' + ic + '</div>' +
+      '<div class="tile-copy"><strong></strong><span></span></div>' +
+      '<span class="radio-dot"></span>';
+    btn.querySelector('strong').textContent = title;
+    btn.querySelector('span').textContent = desc;
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      selectedTarget = targetKey;
+      renderState();
+    });
+    return btn;
+  };
+
+  grid.appendChild(makeTile('menu', 'menu', t('optMenu'), t('optMenuDesc')));
+  live.forEach((e) => {
+    const tKey = 'entry:' + e.id;
+    const desc = e.hidden ? t('directHiddenDesc') : t('directDesc');
+    grid.appendChild(makeTile(tKey, e.icon, t('directPrefix') + e.name, desc));
+  });
+}
+
+function renderEntriesList(st, entries, canMutate, canSwitch) {
+  const list = $('entries-list');
+  list.innerHTML = '';
+  const isWrapped = !!(st && st.wrapped);
+
+  entries.forEach((e) => {
+    const row = document.createElement('div');
+    row.className = 'entry-row' + (e.hidden ? ' is-hidden' : '');
+
+    const ic = ICON_SVG[e.icon] || ICON_SVG.uefi;
+    const cls = ICON_CLS[e.icon] || 'uefi-ic';
+    const icDiv = document.createElement('div');
+    icDiv.className = 'tile-icon ' + cls;
+    icDiv.innerHTML = ic;
+    row.appendChild(icDiv);
+
+    const info = document.createElement('div');
+    info.className = 'entry-info';
+    const tline = document.createElement('div');
+    tline.className = 'entry-title-line';
+    const nm = document.createElement('strong');
+    nm.textContent = e.name;
+    tline.appendChild(nm);
+
+    const kb = document.createElement('span');
+    kb.className = 'badge' + (e.id === 0 ? ' muted' : '');
+    kb.textContent = KIND_LABEL[e.kind] || 'UEFI';
+    tline.appendChild(kb);
+
+    if (e.staged) {
+      const sb = document.createElement('span');
+      sb.className = 'badge staged';
+      sb.textContent = t('stagedTag');
+      tline.appendChild(sb);
+    }
+
+    if (e.hidden) {
+      const hb = document.createElement('span');
+      hb.className = 'badge warn';
+      hb.textContent = t('hiddenTag');
+      tline.appendChild(hb);
+    }
+    info.appendChild(tline);
+
+    const meta = document.createElement('span');
+    meta.className = 'entry-meta';
+    if (e.id === 0) {
+      meta.textContent = t('androidFixedDesc');
+    } else {
+      const srcTxt = (!e.is_custom || e.source_label === 'builtin') ? t('builtinTag') : e.source_label;
+      meta.textContent = fmtSize(e.payload_bytes) + ' · ' + srcTxt;
+    }
+    info.appendChild(meta);
+    row.appendChild(info);
+
+    if (e.id > 0) {
+      const acts = document.createElement('div');
+      acts.className = 'entry-acts';
+
+      /* 1. Instant Show / Hide toggle (only when installed in BOOT) */
+      if (isWrapped) {
+        const bVis = document.createElement('button');
+        bVis.type = 'button';
+        bVis.className = 'act-btn' + (e.hidden ? ' active' : '');
+        bVis.title = e.hidden ? t('actShow') : t('actHide');
+        bVis.innerHTML = e.hidden ? SVG_EYE_OFF : SVG_EYE;
+        bVis.disabled = !canSwitch;
+        bVis.addEventListener('click', () => toggleEntryHidden(e));
+        acts.appendChild(bVis);
+      }
+
+      /* 2. Upgrade UEFI */
+      const bUpg = document.createElement('button');
+      bUpg.type = 'button';
+      bUpg.className = 'act-btn';
+      bUpg.title = t('actUpgrade');
+      bUpg.innerHTML = SVG_UPGRADE;
+      bUpg.disabled = !canMutate;
+      bUpg.addEventListener('click', () => startUpgradeEntry(e));
+      acts.appendChild(bUpg);
+
+      /* 3. Reset to built-in default (only when customized built-in) */
+      if (e.is_custom && e.has_builtin) {
+        const bRst = document.createElement('button');
+        bRst.type = 'button';
+        bRst.className = 'act-btn';
+        bRst.title = t('actReset');
+        bRst.innerHTML = SVG_RESET;
+        bRst.disabled = !canMutate;
+        bRst.addEventListener('click', () => triggerResetEntry(e));
+        acts.appendChild(bRst);
+      }
+
+      /* 4. Remove Entry */
+      const bRem = document.createElement('button');
+      bRem.type = 'button';
+      bRem.className = 'act-btn danger';
+      bRem.title = t('actRemove');
+      bRem.innerHTML = SVG_TRASH;
+      bRem.disabled = !canMutate;
+      bRem.addEventListener('click', () => triggerRemoveEntry(e));
+      acts.appendChild(bRem);
+
+      row.appendChild(acts);
+    }
+
+    list.appendChild(row);
+  });
+
+  /* Inline quick-add pills for available built-in payloads not currently selected */
+  const inWrap = $('inline-builtins-wrap');
+  const inList = $('inline-builtins-list');
+  const avail = (st && Array.isArray(st.available_builtins))
+    ? st.available_builtins.filter((b) => !b.installed) : [];
+  inList.innerHTML = '';
+  if (avail.length > 0 && entries.length < 6) {
+    avail.forEach((b) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'builtin-pill';
+      btn.disabled = !canMutate;
+      btn.textContent = '+ ' + b.name + ' (' + fmtSize(b.bytes) + ')';
+      btn.addEventListener('click', () => triggerAddBuiltin(b));
+      inList.appendChild(btn);
+    });
+    inWrap.classList.remove('hidden');
+  } else {
+    inWrap.classList.add('hidden');
+  }
+}
+
+function renderState() {
+  const dot = $('status-dot');
+  const head = $('status-headline');
+  const otaCard = $('ota-card');
+  const otaTitle = $('ota-title');
+  const otaDesc = $('ota-desc');
+  const otaBtn = $('btn-ota-action');
+
+  otaCard.className = 'card ota-card hidden';
+  otaBtn.classList.add('hidden');
+  pendingOtaFn = null;
+
+  const st = curStatus;
+  const foreignBlocked = st && st.foreign_wrapper && !st.foreign_restorable;
+  const otaState = st ? (st.ota_state || 'none') : 'none';
+  const entries = mergedEntries(st);
+  const cfgEntries = (st && Array.isArray(st.config_entries)) ? st.config_entries : [];
+  const cfgBytes = cfgEntries.reduce((acc, c) => acc + Number(c.bytes || 0), 0);
+
+  if (!st) {
+    dot.className = 'dot warn'; head.textContent = t('reading');
+  } else if (foreignBlocked) {
+    dot.className = 'dot err'; head.textContent = t('stForeign');
+  } else if (!st.kernel_matches_running) {
+    dot.className = 'dot err'; head.textContent = t('stMismatch');
+  } else if (st.foreign_wrapper && st.foreign_restorable) {
+    dot.className = 'dot warn'; head.textContent = t('stMigrate');
+  } else if (st.wrapped) {
+    dot.className = 'dot ok'; head.textContent = t('stReady');
+  } else {
+    dot.className = 'dot warn'; head.textContent = t('stStock');
+  }
+
+  $('chip-slot').textContent = st ? (t('slotPrefix') + st.slot) : '-';
+  let routeTxt = '-';
+  if (st) {
+    if (!st.wrapped) routeTxt = t('routeNone');
+    else if (st.target === 0 || st.target_name === 'menu') routeTxt = t('routeMenu');
+    else routeTxt = t('directPrefix') + String(st.target_name || '').toUpperCase();
+  }
+  $('chip-route').textContent = routeTxt;
+  if (!st) {
+    $('chip-count').textContent = '-';
+  } else if (st.wrapped) {
+    $('chip-count').textContent = installedEntries(st).length + ' / 6 OS';
+  } else {
+    $('chip-count').textContent = cfgEntries.length > 0
+      ? fmt('chipStagedCount', { n: cfgEntries.length })
+      : t('chipStagedEmpty');
+  }
+
+  /* Dynamic subtitle for Entries section (staging vs live installed) */
+  const subEl = $('entries-sub');
+  if (st && !st.wrapped) {
+    subEl.textContent = cfgEntries.length > 0
+      ? fmt('entriesSubStaging', { count: cfgEntries.length, size: fmtSize(cfgBytes) })
+      : t('entriesSubStagingEmpty');
+  } else {
+    subEl.textContent = t('entriesSub');
+  }
+
+  /* 96 MiB Capacity Bar */
+  const capWrap = $('cap-wrap');
+  if (st && st.wrapped && st.boot_max_bytes > 0) {
+    const used = Number(st.boot_used_bytes || 0);
+    const maxB = Number(st.boot_max_bytes || 100663296);
+    const free = Math.max(0, maxB - used);
+    const pct = Math.min(100, Math.round((used / maxB) * 100));
+    $('cap-text').textContent = fmtSize(used) + ' / ' + fmtSize(maxB) + ' (' + fmtSize(free) + ' free)';
+    const fill = $('cap-fill');
+    fill.style.width = pct + '%';
+    fill.className = 'cap-fill' + (pct >= 88 ? ' warn' : '');
+    capWrap.classList.remove('hidden');
+  } else {
+    capWrap.classList.add('hidden');
+  }
+
+  /* Dynamic OTA / Install / Migration / Sync Card */
+  let otaNeedsSelection = false;
+  if (st) {
+    const oSlot = st.other_slot || '';
+    if (otaState === 'pre_reboot_ota' || otaState === 'pre_reboot_ota_candidate') {
+      otaCard.className = 'card ota-card';
+      otaTitle.textContent = fmt('otaPreTitle', { slot: oSlot });
+      otaDesc.textContent = fmt('otaPreDesc', { slot: oSlot });
+      otaBtn.textContent = fmt('otaPreBtn', { slot: oSlot });
+      otaBtn.classList.remove('hidden');
+      pendingOtaFn = triggerInstallInactive;
+    } else if (otaState === 'pre_reboot_ota_patched') {
+      otaCard.className = 'card ota-card ok';
+      otaTitle.textContent = fmt('otaPrePatchedTitle', { slot: oSlot });
+      otaDesc.textContent = fmt('otaPrePatchedDesc', { slot: oSlot });
+    } else if (otaState === 'ota_in_progress') {
+      otaCard.className = 'card ota-card warn';
+      otaTitle.textContent = fmt('otaInProgTitle', { slot: oSlot });
+      otaDesc.textContent = fmt('otaInProgDesc', { slot: oSlot });
+    } else if (otaState === 'not_installed') {
+      otaCard.className = 'card ota-card';
+      otaTitle.textContent = t('otaNotInstTitle');
+      otaDesc.textContent = cfgEntries.length > 0
+        ? fmt('otaNotInstDesc', { slot: st.slot || '' })
+        : t('otaNotInstEmptyDesc');
+      otaBtn.textContent = t('otaNotInstBtn');
+      otaBtn.classList.remove('hidden');
+      pendingOtaFn = triggerInstallActive;
+      otaNeedsSelection = cfgEntries.length === 0;
+    } else if (otaState === 'post_reboot_ota') {
+      otaCard.className = 'card ota-card';
+      otaTitle.textContent = t('otaPostTitle');
+      otaDesc.textContent = cfgEntries.length > 0 ? t('otaPostDesc') : t('otaNotInstEmptyDesc');
+      otaBtn.textContent = t('otaPostBtn');
+      otaBtn.classList.remove('hidden');
+      pendingOtaFn = triggerInstallActive;
+      otaNeedsSelection = cfgEntries.length === 0;
+    } else if (otaState === 'migrate_multiboot') {
+      otaCard.className = 'card ota-card';
+      otaTitle.textContent = t('otaMigTitle');
+      otaDesc.textContent = cfgEntries.length > 0 ? t('otaMigDesc') : t('otaNotInstEmptyDesc');
+      otaBtn.textContent = t('otaMigBtn');
+      otaBtn.classList.remove('hidden');
+      pendingOtaFn = triggerInstallActive;
+      otaNeedsSelection = cfgEntries.length === 0;
+    } else if (st.wrapped && !st.same_core && st.kernel_matches_running) {
+      otaCard.className = 'card ota-card';
+      otaTitle.textContent = t('otaCoreTitle');
+      otaDesc.textContent = t('otaCoreDesc');
+      otaBtn.textContent = t('otaCoreBtn');
+      otaBtn.classList.remove('hidden');
+      pendingOtaFn = triggerInstallActive;
+    }
+  }
+
+  const canSwitch = !busy && st && st.wrapped;
+  const canWrite = !busy && st && !st.partial && !foreignBlocked && st.kernel_matches_running;
+  const canStage = !busy && st && !foreignBlocked;
+  const canMutateEntries = (st && st.wrapped) ? canWrite : canStage;
+  const canInact = !busy && st && st.can_patch_inactive && otaState !== 'ota_in_progress';
+
+  renderBootModes(st);
+  renderEntriesList(st, entries, canMutateEntries, canSwitch);
+
+  $('btn-save').disabled = !canSwitch;
+  $('btn-reboot').disabled = !canSwitch;
+  $('btn-add-entry').disabled = !canMutateEntries || entries.length >= 6;
+  $('btn-refresh').disabled = busy || deepLoading;
+  $('top-loader').classList.toggle('hidden', !(busy || deepLoading));
+  $('status-sync-lbl').classList.toggle('hidden', !deepLoading);
+  otaBtn.disabled = busy || otaNeedsSelection || (pendingOtaFn === triggerInstallInactive ? !canInact : !canWrite);
+  $('sec-restore').classList.toggle('hidden', !(st && st.wrapped));
+  $('btn-restore').disabled = !canWrite;
+}
+
+/* ============================================================================
+ * Unified Progress & Live Log Runner for ALL BOOT-modifying operations
+ * ============================================================================ */
+let progRunning = false;
+
+function renderOpLogLines(lines, extraLine) {
+  const box = $('prog-log');
+  box.innerHTML = '';
+  const list = Array.isArray(lines) ? lines : [];
+  list.forEach((item) => {
+    const div = document.createElement('div');
+    const isErr = Number(item.pct) < 0 || String(item.msg || '').startsWith('ERROR:');
+    const isOk = Number(item.pct) >= 100;
+    div.className = 'log-ln' + (isErr ? ' err' : (isOk ? ' ok' : ''));
+    const ts = document.createElement('span');
+    ts.className = 'log-ts';
+    const pNum = Number(item.pct);
+    ts.textContent = pNum < 0 ? '[ERR]' : ('[' + String(pNum).padStart(3, ' ') + '%]');
+    div.appendChild(ts);
+    div.appendChild(document.createTextNode(String(item.msg || '')));
+    box.appendChild(div);
+  });
+  if (extraLine) {
+    const div = document.createElement('div');
+    div.className = 'log-ln ' + (extraLine.kind || '');
+    const ts = document.createElement('span');
+    ts.className = 'log-ts';
+    ts.textContent = extraLine.kind === 'err' ? '[ERR]' : (extraLine.kind === 'ok' ? '[100%]' : '[  0%]');
+    div.appendChild(ts);
+    div.appendChild(document.createTextNode(extraLine.msg));
+    box.appendChild(div);
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+function setProgVisual(state, pct, stepMsg) {
+  const sp = $('prog-spinner');
+  const bar = $('prog-bar');
+  const pctEl = $('prog-pct');
+  const stepEl = $('prog-step');
+  const btn = $('prog-close');
+  const clamped = Math.max(0, Math.min(100, Number(pct || 0)));
+
+  sp.className = 'prog-spinner' + (state === 'ok' ? ' ok' : (state === 'err' ? ' err' : ''));
+  bar.className = 'prog-bar' + (state === 'ok' ? ' ok' : (state === 'err' ? ' err' : ''));
+  pctEl.className = 'prog-pct' + (state === 'ok' ? ' ok' : (state === 'err' ? ' err' : ''));
+  const finalPct = state === 'running' ? Math.max(5, clamped) : (state === 'ok' ? 100 : Math.max(12, clamped));
+  bar.style.transition = (state === 'running') ? 'width .18s linear' : 'none';
+  bar.style.width = finalPct + '%';
+  void bar.offsetWidth;
+  pctEl.textContent = (state === 'ok' ? 100 : clamped) + '%';
+  if (stepMsg) stepEl.textContent = stepMsg;
+
+  if (state === 'running') {
+    btn.disabled = true;
+    btn.textContent = t('progWorkingBtn');
+  } else {
+    btn.disabled = false;
+    btn.textContent = state === 'ok' ? t('progDoneBtn') : t('progCloseBtn');
+  }
+}
+
+function summarizeBootResult(res, fallbackMsg) {
+  if (!res || typeof res !== 'object') return fallbackMsg;
+  const parts = [fallbackMsg];
+  if (typeof res.entry_count === 'number') parts.push(res.entry_count + ' OS');
+  if (typeof res.boot_used_bytes === 'number' && typeof res.boot_free_bytes === 'number') {
+    parts.push('BOOT ' + fmtSize(res.boot_used_bytes) + ' used / ' + fmtSize(res.boot_free_bytes) + ' free');
+  }
+  if (typeof res.sequence === 'number' && res.operation === 'set') {
+    parts.push('seq=' + res.sequence + ', hidden=0x' + Number(res.hidden_mask || 0).toString(16));
+  }
+  if (res.packed_sha256) parts.push('sha256=' + String(res.packed_sha256).slice(0, 12) + '…');
+  if (res.stock_sha256 && res.operation === 'restore') parts.push('stock=' + String(res.stock_sha256).slice(0, 12) + '…');
+  return parts.join(' · ');
+}
+
+function closeProgressModal() {
+  if (progRunning) return;
+  $('progress-modal').classList.add('hidden');
+}
+
+function applyRequestDelta(res) {
+  if (!curStatus || !res || typeof res !== 'object') return;
+  if (typeof res.target === 'number') curStatus.target = res.target;
+  if (typeof res.target_name === 'string') curStatus.target_name = res.target_name;
+  if (typeof res.sequence === 'number') curStatus.sequence = res.sequence;
+  if (typeof res.hidden_mask === 'number') curStatus.hidden_mask = res.hidden_mask;
+  if (Array.isArray(res.entries) && res.entries.length > 0) curStatus.entries = res.entries;
+  const tNum = Number(curStatus.target || 0);
+  selectedTarget = tNum === 0 ? 'menu' : ('entry:' + (tNum - 1));
+}
+
+function applyHeavyDelta(res, action) {
+  if (!curStatus || !res || typeof res !== 'object') return false;
+  if (Array.isArray(res.config_entries)) curStatus.config_entries = res.config_entries;
+  if (Array.isArray(res.available_builtins)) curStatus.available_builtins = res.available_builtins;
+  if (res.staged_only) return true;
+  if (action === 'install-inactive') {
+    curStatus.ota_state = 'pre_reboot_ota_patched';
+    curStatus.other_wrapped = true;
+    curStatus.other_same_core = true;
+    return true;
+  }
+  if (res.operation === 'restore' || action === 'restore') {
+    curStatus.wrapped = false;
+    curStatus.entries = [];
+    curStatus.entry_count = 0;
+    curStatus.hidden_mask = 0;
+    curStatus.target = 0;
+    curStatus.target_name = 'none';
+    curStatus.boot_used_bytes = 0;
+    curStatus.boot_free_bytes = 0;
+    curStatus.ota_state = 'not_installed';
+    selectedTarget = 'menu';
+    return true;
+  }
+  if (res.wrapped) {
+    curStatus.wrapped = true;
+    curStatus.same_core = true;
+    if (curStatus.ota_state === 'not_installed' || curStatus.ota_state === 'post_reboot_ota' || curStatus.ota_state === 'migrate_multiboot') {
+      curStatus.ota_state = 'none';
+    }
+  }
+  if (typeof res.entry_count === 'number') curStatus.entry_count = res.entry_count;
+  if (typeof res.hidden_mask === 'number') curStatus.hidden_mask = res.hidden_mask;
+  if (typeof res.target === 'number') {
+    curStatus.target = res.target;
+    selectedTarget = res.target === 0 ? 'menu' : ('entry:' + (res.target - 1));
+  }
+  if (typeof res.target_name === 'string') curStatus.target_name = res.target_name;
+  if (typeof res.boot_used_bytes === 'number') curStatus.boot_used_bytes = res.boot_used_bytes;
+  if (typeof res.boot_free_bytes === 'number') curStatus.boot_free_bytes = res.boot_free_bytes;
+  if (Array.isArray(res.entries) && res.entries.length > 0) curStatus.entries = res.entries;
+  return !!(res.wrapped && Array.isArray(res.entries) && res.entries.length > 0);
+}
+
+async function runStagedOp(action, args, okMsg) {
+  setBusy(true);
+  try {
+    const res = await execAction(action, ...args);
+    applyHeavyDelta(res);
+    showToast(okMsg, 'ok');
+    return res;
+  } catch (e) {
+    showToast((e && e.message) || t('failed'), 'err');
+    return null;
+  } finally {
+    setBusy(false);
+  }
+}
+
+function triggerAddBuiltin(b) {
+  if (curStatus && !curStatus.wrapped) {
+    runStagedOp('add-entry', ['builtin:' + b.key], t('stagedAddedOk'));
+    return;
+  }
+  openConfirm(fmt('addBuiltinTitle', { name: b.name }), fmt('addBuiltinBody', { name: b.name }), async () => {
+    await runBootOp({
+      title: t('progOpAdd') + ' · ' + b.name,
+      okMsg: t('addedOk'),
+      action: 'add-entry',
+      args: ['builtin:' + b.key],
+    });
+  });
+}
+
+async function runBootOp({ title, okMsg, action, args = [], skipRefresh = false }) {
+  progRunning = true;
+  setBusy(true);
+  $('prog-title').textContent = title;
+  setProgVisual('running', 5, t('progInit'));
+  renderOpLogLines([], { msg: title + ' (' + action + ')' });
+  $('progress-modal').classList.remove('hidden');
+
+  try {
+    /* Spawn heavy BOOT op in background so KernelSU's single-threaded ksu.exec
+     * is immediately free to serve live poll-op progress & log frames! */
+    await execAction('start-op', action, ...args);
+
+    let lastLines = [];
+    const deadline = Date.now() + 180000;
+    for (;;) {
+      if (Date.now() > deadline) throw new Error(t('timeout'));
+      await new Promise((r) => setTimeout(r, 220));
+      const p = await execAction('poll-op');
+      if (p && Array.isArray(p.lines) && p.lines.length > 0) {
+        lastLines = p.lines;
+        const latest = lastLines[lastLines.length - 1];
+        const pct = Math.max(5, Math.min(99, Number(p.pct || 5)));
+        if (p.state === 'running') setProgVisual('running', pct, latest.msg);
+        renderOpLogLines(lastLines, null);
+      }
+      if (p && p.state === 'done') {
+        const res = p.result || {};
+        progRunning = false;
+        const deltaComplete = applyHeavyDelta(res, action);
+        const summary = summarizeBootResult(res, okMsg);
+        renderOpLogLines(lastLines, { kind: 'ok', msg: '✓ ' + summary });
+        setProgVisual('ok', 100, okMsg);
+        showToast(okMsg, 'ok');
+        setBusy(false);
+        if (!skipRefresh && !deltaComplete) refresh(false);
+        return res;
+      }
+      if (p && p.state === 'error') {
+        throw new Error(p.error || t('failed'));
+      }
+    }
+  } catch (e) {
+    let lastLines = [];
+    try {
+      const finalLog = await execAction('poll-op');
+      if (finalLog && Array.isArray(finalLog.lines) && finalLog.lines.length > 0) lastLines = finalLog.lines;
+    } catch (_) {}
+    progRunning = false;
+    const errMsg = (e && e.message) || t('failed');
+    renderOpLogLines(lastLines, { kind: 'err', msg: '✕ ' + errMsg });
+    setProgVisual('err', 100, errMsg);
+    showToast(errMsg, 'err');
+    setBusy(false);
+    return null;
+  }
+}
+
+/* ============================================================================
+ * Instant Show / Hide (8 KiB atomic write, ~40 ms, no modal needed!)
+ * ============================================================================ */
+async function toggleEntryHidden(entry) {
+  setBusy(true);
+  try {
+    const res = await execAction('set-hidden', String(entry.id), entry.hidden ? '0' : '1');
+    applyRequestDelta(res);
+    showToast(t('hiddenOk'), 'ok');
+  } catch (e) {
+    showToast(e.message || t('failed'), 'err');
+  } finally {
+    setBusy(false);
+  }
+}
+
+/* ============================================================================
+ * Add Entry Modal (Re-add Built-in OR Import Custom UEFI / AuxOS)
+ * ============================================================================ */
+function validateEntryName(raw) {
+  const trimmed = String(raw || '').trim().replace(/\s+/g, ' ');
+  if (!trimmed) return { ok: false, value: '', error: t('nameErrEmpty') };
+  const upper = trimmed.toUpperCase();
+  if (/[^A-Z0-9 _.+-]/.test(upper)) return { ok: false, value: upper, error: t('nameErrChars') };
+  if (!/[A-Z0-9]/.test(upper)) return { ok: false, value: upper, error: t('nameErrAlnum') };
+  if (upper.length > 15) return { ok: false, value: upper, error: t('nameErrLen') };
+  if (upper === 'ANDROID') return { ok: false, value: upper, error: t('nameErrReserved') };
+  const existing = mergedEntries(curStatus);
+  if (existing.some((e) => String(e.name || '').toUpperCase() === upper)) {
+    return { ok: false, value: upper, error: fmt('nameErrDup', { name: upper }) };
+  }
+  return { ok: true, value: upper, error: '' };
+}
+
+function uniqueSuggestedName(base) {
+  const clean = String(base || 'UEFI').toUpperCase().replace(/[^A-Z0-9 _.+-]/g, '').trim().slice(0, 15) || 'UEFI';
+  if (validateEntryName(clean).ok) return clean;
+  for (let n = 2; n <= 9; ++n) {
+    const suf = ' ' + n;
+    const cand = clean.slice(0, 15 - suf.length).trim() + suf;
+    if (validateEntryName(cand).ok) return cand;
+  }
+  return clean;
+}
+
+function updateAddNameValidation() {
+  const inp = $('inp-entry-name');
+  const hint = $('add-name-hint');
+  const btn = $('btn-confirm-add');
+  const v = validateEntryName(inp.value);
+  inp.classList.toggle('invalid', !v.ok);
+  hint.textContent = v.ok ? t('entryNameHint') : v.error;
+  hint.classList.toggle('err', !v.ok);
+  btn.disabled = !addFile || !v.ok;
+  return v;
+}
+
+function resetAddForm() {
+  addFile = null;
+  $('add-staged').className = 'aux-staged hidden';
+  $('add-form').classList.add('hidden');
+  $('add-row-dw').classList.add('hidden');
+  $('inp-entry-name').classList.remove('invalid');
+  $('add-name-hint').textContent = t('entryNameHint');
+  $('add-name-hint').classList.remove('err');
+}
+
+function setAddIcon(ic) {
+  addSelectedIcon = ic || 'uefi';
+  document.querySelectorAll('#icon-choices .ichip').forEach((b) => {
+    b.classList.toggle('active', b.getAttribute('data-icon') === addSelectedIcon);
+  });
+}
+
+function openAddModal() {
+  resetAddForm();
+  const isWrapped = !!(curStatus && curStatus.wrapped);
+  $('btn-confirm-add').textContent = isWrapped ? t('confirmAddBtn') : t('confirmAddStagedBtn');
+  const builtins = (curStatus && Array.isArray(curStatus.available_builtins))
+    ? curStatus.available_builtins.filter((b) => !b.installed) : [];
+  const blk = $('builtins-block');
+  const row = $('builtins-list');
+  row.innerHTML = '';
+  if (builtins.length > 0) {
+    builtins.forEach((b) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'builtin-pill';
+      btn.textContent = '+ ' + b.name + ' (' + fmtSize(b.bytes) + ')';
+      btn.addEventListener('click', () => {
+        closeAddModal();
+        triggerAddBuiltin(b);
+      });
+      row.appendChild(btn);
+    });
+    blk.classList.remove('hidden');
+  } else {
+    blk.classList.add('hidden');
+  }
+  $('add-modal').classList.remove('hidden');
+}
+
+function closeAddModal() {
+  $('add-modal').classList.add('hidden');
+}
+
+async function onAddFilePicked(path, name) {
+  closePicker();
+  addFile = null;
+  $('add-staged-name').textContent = name;
+  $('add-staged-result').textContent = t('validating');
+  $('add-staged').className = 'aux-staged';
+  $('add-form').classList.add('hidden');
+  try {
+    const r = await execAction('inspect-uefi', path);
+    if (r && r.valid) {
+      addFile = { path, name, info: r };
+      $('add-staged').className = 'aux-staged ok';
+      let desc = (r.source_format || r.kind) + ' · ' + fmtSize(r.file_bytes);
+      if (r.needs_bootshim) desc += t('bootshimNote');
+      $('add-staged-result').textContent = t('validPrefix') + desc;
+      $('inp-entry-name').value = uniqueSuggestedName(r.suggested_name || 'UEFI');
+      setAddIcon(r.suggested_icon || 'uefi');
+      $('add-row-dw').classList.toggle('hidden', r.kind !== 'auxos');
+      $('add-form').classList.remove('hidden');
+      updateAddNameValidation();
+    } else {
+      $('add-staged').className = 'aux-staged err';
+      $('add-staged-result').textContent = t('invalidPrefix') + ((r && r.error) || t('failed'));
+    }
+  } catch (e) {
+    $('add-staged').className = 'aux-staged err';
+    $('add-staged-result').textContent = t('invalidPrefix') + (e.message || t('failed'));
+  }
+}
+
+/* ============================================================================
+ * Upgrade Existing Entry Modal
+ * ============================================================================ */
+function startUpgradeEntry(entry) {
+  upgTarget = { id: entry.id, name: entry.name, icon: entry.icon, path: '', fileName: '', info: null };
+  $('picker-title').textContent = t('pickerTitle') + ' · ' + entry.name;
+  openPicker('/sdcard/Download', onUpgradeFilePicked);
+}
+
+function closeUpgradeModal() {
+  $('upgrade-modal').classList.add('hidden');
+  upgTarget = null;
+}
+
+async function onUpgradeFilePicked(path, fileName) {
+  closePicker();
+  if (!upgTarget) return;
+  upgTarget.path = path;
+  upgTarget.fileName = fileName;
+  upgTarget.info = null;
+  $('upg-title').textContent = fmt('upgModalTitle', { name: upgTarget.name });
+  $('upg-hint').textContent = t('upgHint');
+  $('btn-confirm-upg').textContent = (curStatus && curStatus.wrapped) ? t('applyUpgBtn') : t('applyUpgStagedBtn');
+  $('upg-staged-name').textContent = fileName;
+  $('upg-staged-result').textContent = t('validating');
+  $('upg-staged').className = 'aux-staged';
+  $('upg-controls').classList.add('hidden');
+  $('upg-row-dw').classList.add('hidden');
+  $('upgrade-modal').classList.remove('hidden');
+
+  try {
+    const hint = ['windows', 'linux', 'macos'].includes(upgTarget.icon) ? upgTarget.icon : '';
+    const r = hint ? await execAction('inspect-uefi', path, hint) : await execAction('inspect-uefi', path);
+    if (r && r.valid) {
+      upgTarget.info = r;
+      $('upg-staged').className = 'aux-staged ok';
+      let desc = (r.source_format || r.kind) + ' · ' + fmtSize(r.file_bytes);
+      if (r.needs_bootshim) desc += t('bootshimNote');
+      $('upg-staged-result').textContent = t('validPrefix') + desc;
+      $('upg-row-dw').classList.toggle('hidden', r.kind !== 'auxos');
+      $('upg-controls').classList.remove('hidden');
+    } else {
+      $('upg-staged').className = 'aux-staged err';
+      $('upg-staged-result').textContent = t('invalidPrefix') + ((r && r.error) || t('failed'));
+    }
+  } catch (e) {
+    $('upg-staged').className = 'aux-staged err';
+    $('upg-staged-result').textContent = t('invalidPrefix') + (e.message || t('failed'));
+  }
+}
+
+function triggerResetEntry(entry) {
+  if (curStatus && !curStatus.wrapped) {
+    runStagedOp('reset-entry', [String(entry.id)], t('stagedResetOk'));
+    return;
+  }
+  openConfirm(fmt('resetTitle', { name: entry.name }), t('resetBody'), async () => {
+    await runBootOp({
+      title: t('progOpReset') + ' · ' + entry.name,
+      okMsg: t('resetOk'),
+      action: 'reset-entry',
+      args: [String(entry.id)],
+    });
+  });
+}
+
+function triggerRemoveEntry(entry) {
+  if (curStatus && !curStatus.wrapped) {
+    runStagedOp('remove-entry', [String(entry.id)], t('stagedRemovedOk'));
+    return;
+  }
+  openConfirm(fmt('removeTitle', { name: entry.name }), t('removeBody'), async () => {
+    await runBootOp({
+      title: t('progOpRemove') + ' · ' + entry.name,
+      okMsg: t('removedOk'),
+      action: 'remove-entry',
+      args: [String(entry.id)],
+    });
+  });
+}
+
+/* ============================================================================
+ * Interactive File Picker
+ * ============================================================================ */
+function openPicker(dir, onSelect) {
+  pickerCallback = onSelect;
+  $('picker-modal').classList.remove('hidden');
+  browseDir(dir || curBrowseDir);
+}
+
+function closePicker() {
+  $('picker-modal').classList.add('hidden');
+}
+
+function makePickerRow(iconClass, svg, name, meta, onClick) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'p-item';
+  btn.innerHTML = '<span class="p-ic ' + iconClass + '">' + svg + '</span>';
+  const sp = document.createElement('span');
+  sp.className = 'p-name';
+  sp.textContent = name;
+  btn.appendChild(sp);
+  if (meta) {
+    const sm = document.createElement('span');
+    sm.className = 'p-meta';
+    sm.textContent = meta;
+    btn.appendChild(sm);
+  }
+  btn.addEventListener('click', onClick);
+  return btn;
+}
+
+async function browseDir(dir) {
+  const list = $('picker-list');
+  list.innerHTML = '<div class="p-empty">' + t('dirLoading') + '</div>';
+  try {
+    const res = await execAction('browse-dir', dir);
+    curBrowseDir = res.path || '/sdcard';
+    $('picker-path').textContent = curBrowseDir;
+    document.querySelectorAll('.qchip').forEach((c) => {
+      c.classList.toggle('active', c.getAttribute('data-dir') === curBrowseDir);
+    });
+    list.innerHTML = '';
+
+    if (res.parent) {
+      list.appendChild(makePickerRow('up', SVG_UP, t('parentDir'), '', () => browseDir(res.parent)));
+    }
+    const dirs = Array.isArray(res.dirs) ? res.dirs : [];
+    const files = Array.isArray(res.files) ? res.files : [];
+
+    dirs.forEach((d) => {
+      list.appendChild(makePickerRow('dir', SVG_FOLDER, d.name, '›', () => browseDir(d.path)));
+    });
+    files.forEach((f) => {
+      list.appendChild(makePickerRow('file', SVG_FILE, f.name, fmtSize(f.bytes), () => {
+        if (pickerCallback) pickerCallback(f.path, f.name);
+      }));
+    });
+
+    if (!dirs.length && !files.length) {
+      const empty = document.createElement('div');
+      empty.className = 'p-empty';
+      empty.textContent = t('dirEmpty');
+      list.appendChild(empty);
+    }
+  } catch (e) {
+    list.innerHTML = '<div class="p-empty">' + (e.message || t('failed')) + '</div>';
+  }
+}
+
+/* Confirmation Dialog */
+function openConfirm(title, body, fn) {
+  $('modal-title').textContent = title;
+  $('modal-body').textContent = body;
+  pendingModalFn = fn;
+  $('confirm-modal').classList.remove('hidden');
+}
+
+function closeConfirm() {
+  $('confirm-modal').classList.add('hidden');
+  pendingModalFn = null;
+}
+
+async function refresh(useFastFirst = true) {
+  /* Stage 1: Instant 16 KiB fast-status (~30 ms) so UI paints immediately on open */
+  if (useFastFirst && !curStatus) {
+    deepLoading = true;
+    renderState();
+    try {
+      const fast = await execAction('fast-status');
+      if (fast && typeof fast.wrapped === 'boolean') {
+        curStatus = fast;
+        if (fast.wrapped) {
+          const tNum = Number(fast.target || 0);
+          selectedTarget = tNum === 0 ? 'menu' : ('entry:' + (tNum - 1));
+        } else {
+          selectedTarget = 'menu';
+        }
+        renderState();
+      }
+    } catch (_) {
+      /* fall through to full quick-status */
+    }
+  }
+  /* Stage 2: Non-blocking deep check (exact 96 MiB integrity + B-slot OTA detection) */
+  deepLoading = true;
+  renderState();
+  try {
+    const st = await execAction('quick-status');
+    curStatus = st;
+    if (st.wrapped) {
+      const tNum = Number(st.target || 0);
+      selectedTarget = tNum === 0 ? 'menu' : ('entry:' + (tNum - 1));
+    }
+  } catch (e) {
+    showToast(e.message || t('failed'), 'err');
+  } finally {
+    deepLoading = false;
+    renderState();
+  }
+}
+
+function triggerInstallActive() {
+  const isWrapped = !!(curStatus && curStatus.wrapped);
+  const cfgs = (curStatus && Array.isArray(curStatus.config_entries)) ? curStatus.config_entries : [];
+  const names = cfgs.map((c) => c.name).join(' / ');
+  const title = !isWrapped
+    ? fmt('installFirstTitle', { slot: (curStatus && curStatus.slot) || '' })
+    : t('installTitle');
+  const body = (!isWrapped && cfgs.length > 0)
+    ? fmt('installFirstBody', { count: cfgs.length, names })
+    : t('installBody');
+  openConfirm(title, body, async () => {
+    await runBootOp({
+      title: t('progOpInstall'),
+      okMsg: t('installOk'),
+      action: 'reinstall',
+    });
+  });
+}
+
+function triggerInstallInactive() {
+  const oSlot = (curStatus && curStatus.other_slot) || '';
+  openConfirm(fmt('installInactTitle', { slot: oSlot }), fmt('installInactBody', { slot: oSlot }), async () => {
+    await runBootOp({
+      title: fmt('progOpInact', { slot: oSlot }),
+      okMsg: fmt('installInactOk', { slot: oSlot }),
+      action: 'install-inactive',
+    });
+  });
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  $('btn-lang').addEventListener('click', () => { lang = lang === 'zh' ? 'en' : 'zh'; applyI18n(); });
+  $('btn-refresh').addEventListener('click', () => { showToast(''); refresh(); });
+
+  $('btn-save').addEventListener('click', async () => {
+    setBusy(true);
+    try {
+      const res = await execAction('switch', selectedTarget);
+      applyRequestDelta(res);
+      showToast(t('savedOk'), 'ok');
+    } catch (e) {
+      showToast(e.message || t('failed'), 'err');
+    } finally {
+      setBusy(false);
+    }
+  });
+
+  $('btn-reboot').addEventListener('click', async () => {
+    setBusy(true);
+    showToast(t('rebooting'), 'ok');
+    try {
+      await execAction('switch-reboot', selectedTarget);
+    } catch (e) {
+      showToast(e.message || t('failed'), 'err');
+      setBusy(false);
+    }
+  });
+
+  $('btn-ota-action').addEventListener('click', () => { if (pendingOtaFn) pendingOtaFn(); });
+
+  /* Add Entry Modal events */
+  $('btn-add-entry').addEventListener('click', openAddModal);
+  $('add-close').addEventListener('click', closeAddModal);
+  $('add-modal').addEventListener('click', (e) => { if (e.target === $('add-modal')) closeAddModal(); });
+  $('add-staged-clear').addEventListener('click', resetAddForm);
+  $('btn-pick-new').addEventListener('click', () => {
+    $('picker-title').textContent = t('pickerTitle');
+    openPicker('/sdcard/Download', onAddFilePicked);
+  });
+  $('inp-entry-name').addEventListener('input', updateAddNameValidation);
+  document.querySelectorAll('#icon-choices .ichip').forEach((b) => {
+    b.addEventListener('click', () => setAddIcon(b.getAttribute('data-icon')));
+  });
+  $('btn-confirm-add').addEventListener('click', async () => {
+    if (!addFile) return;
+    const v = updateAddNameValidation();
+    if (!v.ok) return;
+    const nm = v.value;
+    const ic = addSelectedIcon || 'uefi';
+    const acc = ICON_ACCENT[ic] || 'A855F7';
+    const dw = $('add-chk-dw').checked ? '1' : '0';
+    const fp = addFile.path;
+    closeAddModal();
+    if (curStatus && !curStatus.wrapped) {
+      await runStagedOp('add-entry', [fp, nm, ic, acc, dw], t('stagedAddedOk'));
+      return;
+    }
+    await runBootOp({
+      title: t('progOpAdd') + ' · ' + nm,
+      okMsg: t('addedOk'),
+      action: 'add-entry',
+      args: [fp, nm, ic, acc, dw],
+    });
+  });
+
+  /* Upgrade Entry Modal events */
+  $('upg-close').addEventListener('click', closeUpgradeModal);
+  $('upgrade-modal').addEventListener('click', (e) => { if (e.target === $('upgrade-modal')) closeUpgradeModal(); });
+  $('btn-confirm-upg').addEventListener('click', async () => {
+    if (!upgTarget || !upgTarget.info) return;
+    const id = String(upgTarget.id);
+    const nm = upgTarget.name;
+    const fp = upgTarget.path;
+    const dw = $('upg-chk-dw').checked ? '1' : '0';
+    closeUpgradeModal();
+    if (curStatus && !curStatus.wrapped) {
+      await runStagedOp('upgrade-entry', [id, fp, dw], t('stagedUpgradedOk'));
+      return;
+    }
+    await runBootOp({
+      title: t('progOpUpg') + ' · ' + nm,
+      okMsg: t('upgradedOk'),
+      action: 'upgrade-entry',
+      args: [id, fp, dw],
+    });
+  });
+
+  /* Picker Modal */
+  $('picker-close').addEventListener('click', closePicker);
+  $('picker-modal').addEventListener('click', (e) => { if (e.target === $('picker-modal')) closePicker(); });
+  document.querySelectorAll('.qchip').forEach((c) => {
+    c.addEventListener('click', () => browseDir(c.getAttribute('data-dir')));
+  });
+
+  /* Restore */
+  $('btn-restore').addEventListener('click', () => {
+    openConfirm(t('restoreTitle'), t('restoreBody'), async () => {
+      await runBootOp({
+        title: t('progOpRestore'),
+        okMsg: t('restoreOk'),
+        action: 'restore',
+      });
+    });
+  });
+
+  /* Progress Modal Close */
+  $('prog-close').addEventListener('click', closeProgressModal);
+  $('progress-modal').addEventListener('click', (e) => { if (e.target === $('progress-modal')) closeProgressModal(); });
+
+  /* Confirm Modal */
+  $('modal-cancel').addEventListener('click', closeConfirm);
+  $('confirm-modal').addEventListener('click', (e) => { if (e.target === $('confirm-modal')) closeConfirm(); });
+  $('modal-confirm').addEventListener('click', () => {
+    const fn = pendingModalFn;
+    closeConfirm();
+    if (fn) fn();
+  });
+
+  applyI18n();
+  refresh();
+});

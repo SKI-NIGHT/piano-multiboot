@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Piano 多系统</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="ambient"></div>
+  <main class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <rect x="3" y="4" width="8" height="16" rx="2.5" fill="currentColor" opacity=".95"/>
+            <rect x="13" y="4" width="8" height="16" rx="2.5" fill="currentColor" opacity=".42"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Piano 多系统</h1>
+          <p class="sub" data-i18n="subtitle">Xiaomi Pad 8 Pro · MultiBoot v2</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button id="btn-refresh" class="icon-btn" type="button" title="Refresh" aria-label="Refresh">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
+          </svg>
+        </button>
+        <button id="btn-lang" class="pill-btn" type="button">EN</button>
+      </div>
+    </header>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+
+    <!-- Compact Status & 96 MiB Capacity Card -->
+    <section class="card status-card">
+      <div id="top-loader" class="top-loader hidden" aria-hidden="true"><div class="top-loader-bar"></div></div>
+      <div class="status-main">
+        <span id="status-dot" class="dot warn"></span>
+        <span id="status-headline" class="status-title" data-i18n="reading">正在读取状态…</span>
+        <span id="status-sync-lbl" class="sync-lbl hidden" data-i18n="deepChecking">校验双槽位…</span>
+      </div>
+      <div class="chips" id="status-chips">
+        <span class="chip" id="chip-slot">-</span>
+        <span class="chip" id="chip-route">-</span>
+        <span class="chip" id="chip-count">-</span>
+      </div>
+      <div id="cap-wrap" class="cap-wrap hidden">
+        <div class="cap-head">
+          <span data-i18n="bootCapLbl">BOOT 分区空间 (96 MB)</span>
+          <span id="cap-text">-</span>
+        </div>
+        <div class="cap-track"><div id="cap-fill" class="cap-fill" style="width:0%"></div></div>
+      </div>
+    </section>
+
+    <!-- Dynamic OTA / Migration Card (ONLY visible when needed) -->
+    <section id="ota-card" class="card ota-card hidden">
+      <div class="ota-row">
+        <div class="ota-copy">
+          <strong id="ota-title"></strong>
+          <p id="ota-desc"></p>
+        </div>
+        <button id="btn-ota-action" class="btn primary sm hidden" type="button"></button>
+      </div>
+    </section>
+
+    <!-- Section 1: Dynamic Boot Mode Selector -->
+    <section class="card" id="sec-boot">
+      <div class="sec-head">
+        <h2 data-i18n="bootTitle">开机方式</h2>
+      </div>
+      <div id="mode-grid" class="mode-grid" role="radiogroup"></div>
+      <div class="action-bar">
+        <button id="btn-save" class="btn ghost" type="button" data-i18n="saveOnly">保存</button>
+        <button id="btn-reboot" class="btn primary" type="button" data-i18n="saveReboot">保存并重启</button>
+      </div>
+    </section>
+
+    <!-- Section 2: Unified OS Entries & UEFI Management -->
+    <section class="card" id="sec-entries">
+      <div class="sec-head">
+        <div>
+          <h2 data-i18n="entriesTitle">系统条目与 UEFI 管理</h2>
+          <p class="sec-sub" id="entries-sub" data-i18n="entriesSub">增删条目、瞬时显示/隐藏、统一升级任意 UEFI / AuxOS</p>
+        </div>
+        <button id="btn-add-entry" class="btn soft sm" type="button" data-i18n="addEntryBtn">+ 新增</button>
+      </div>
+      <div id="entries-list" class="entries-list"></div>
+      <div id="inline-builtins-wrap" class="inline-builtins hidden">
+        <span class="muted-lbl" data-i18n="inlineBuiltinsLbl">可选内置引导（点击加入）</span>
+        <div id="inline-builtins-list" class="builtins-row"></div>
+      </div>
+    </section>
+
+    <!-- Section 3: Minimal Restore Action -->
+    <section class="card danger-card hidden" id="sec-restore">
+      <button id="btn-restore" class="danger-row" type="button">
+        <div>
+          <strong data-i18n="restoreBtn">还原原厂 BOOT</strong>
+          <span data-i18n="restoreDesc">恢复未修改的官方启动引导</span>
+        </div>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="9 18 15 12 9 6"/>
+        </svg>
+      </button>
+    </section>
+  </main>
+
+  <!-- Add OS / UEFI Entry Modal -->
+  <div id="add-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-sheet">
+      <div class="sheet-head">
+        <h3 data-i18n="addModalTitle">新增 OS / UEFI 条目</h3>
+        <button id="add-close" class="icon-btn sm" type="button" aria-label="Close">×</button>
+      </div>
+
+      <div id="builtins-block" class="builtins-block hidden">
+        <span class="muted-lbl" data-i18n="builtinsLbl">快速添加内置预设</span>
+        <div id="builtins-list" class="builtins-row"></div>
+      </div>
+
+      <div class="custom-block">
+        <span class="muted-lbl" data-i18n="customUefiLbl">或导入自定义 UEFI / AuxOS 镜像</span>
+        <p class="hint-sm" data-i18n="customUefiHint">自动识别 .uefi / AuxiliaryOS .img / SunUEFI / UniXNU / 裸 UEFI .fd（自动附加 BootShim）</p>
+        <button id="btn-pick-new" class="btn soft full" type="button" data-i18n="pickFileBtn">从存储选择文件…</button>
+
+        <div id="add-staged" class="aux-staged hidden">
+          <div class="staged-head">
+            <strong id="add-staged-name"></strong>
+            <button id="add-staged-clear" class="clear-btn" type="button" aria-label="Clear">×</button>
+          </div>
+          <p id="add-staged-result" class="staged-result"></p>
+          <div id="add-form" class="staged-controls hidden">
+            <div class="form-row">
+              <label class="form-lbl" for="inp-entry-name" data-i18n="entryNameLbl">卡片名称 (最多15字符)</label>
+              <input id="inp-entry-name" class="text-input" type="text" maxlength="15" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="UEFI SHELL">
+              <span id="add-name-hint" class="form-hint" data-i18n="entryNameHint">仅支持 1~15 位英文、数字、空格及 - _ . +</span>
+            </div>
+            <div class="form-row">
+              <span class="form-lbl" data-i18n="entryIconLbl">图标样式</span>
+              <div class="icon-choices" id="icon-choices">
+                <button class="ichip" type="button" data-icon="uefi">UEFI</button>
+                <button class="ichip" type="button" data-icon="windows">Windows</button>
+                <button class="ichip" type="button" data-icon="linux">Linux</button>
+                <button class="ichip" type="button" data-icon="macos">macOS</button>
+              </div>
+            </div>
+            <label class="switch-row hidden" id="add-row-dw">
+              <input id="add-chk-dw" type="checkbox" checked>
+              <span data-i18n="directWinOpt">选 Windows 后自动直进系统</span>
+            </label>
+            <button id="btn-confirm-add" class="btn primary full" type="button" data-i18n="confirmAddBtn">写入并添加到 BOOT</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Upgrade Existing Entry Modal -->
+  <div id="upgrade-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-sheet">
+      <div class="sheet-head">
+        <h3 id="upg-title">升级条目</h3>
+        <button id="upg-close" class="icon-btn sm" type="button" aria-label="Close">×</button>
+      </div>
+      <p class="hint-sm" id="upg-hint"></p>
+      <div id="upg-staged" class="aux-staged">
+        <div class="staged-head">
+          <strong id="upg-staged-name"></strong>
+        </div>
+        <p id="upg-staged-result" class="staged-result"></p>
+        <div id="upg-controls" class="staged-controls hidden">
+          <label class="switch-row hidden" id="upg-row-dw">
+            <input id="upg-chk-dw" type="checkbox" checked>
+            <span data-i18n="directWinOpt">选 Windows 后自动直进系统</span>
+          </label>
+          <button id="btn-confirm-upg" class="btn primary full" type="button" data-i18n="applyUpgBtn">应用升级</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Interactive File Picker Modal -->
+  <div id="picker-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-sheet">
+      <div class="sheet-head">
+        <h3 id="picker-title" data-i18n="pickerTitle">选择 UEFI / 系统镜像</h3>
+        <button id="picker-close" class="icon-btn sm" type="button" aria-label="Close">×</button>
+      </div>
+      <div class="quick-paths">
+        <button class="qchip" type="button" data-dir="/sdcard/Download" data-i18n="dirDownload">Download</button>
+        <button class="qchip" type="button" data-dir="/sdcard/Download/PianoMultiBoot">PianoMultiBoot</button>
+        <button class="qchip" type="button" data-dir="/sdcard" data-i18n="dirInternal">内部存储</button>
+      </div>
+      <div id="picker-path" class="picker-path">/sdcard/Download</div>
+      <div id="picker-list" class="picker-list"></div>
+    </div>
+  </div>
+
+  <!-- Live Progress & Log Modal for all BOOT operations -->
+  <div id="progress-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-box progress-box">
+      <div class="prog-head">
+        <div class="prog-title-wrap">
+          <span id="prog-spinner" class="prog-spinner"></span>
+          <h3 id="prog-title">正在处理…</h3>
+        </div>
+        <span id="prog-pct" class="prog-pct">0%</span>
+      </div>
+      <div class="prog-track"><div id="prog-bar" class="prog-bar"></div></div>
+      <p id="prog-step" class="prog-step">正在初始化…</p>
+      <div id="prog-log" class="prog-log" role="log" aria-live="polite"></div>
+      <button id="prog-close" class="btn primary full" type="button" disabled>处理中，请勿断电…</button>
+    </div>
+  </div>
+
+  <!-- Confirmation Dialog -->
+  <div id="confirm-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <h3 id="modal-title"></h3>
+      <p id="modal-body"></p>
+      <div class="action-bar">
+        <button id="modal-cancel" class="btn ghost" type="button" data-i18n="cancel">取消</button>
+        <button id="modal-confirm" class="btn primary" type="button" data-i18n="confirm">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="main.js"></script>
+</body>
+</html>

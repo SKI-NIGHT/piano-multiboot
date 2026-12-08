@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+#ifndef PIANO_BOOT_REQUEST_H
+#define PIANO_BOOT_REQUEST_H
+#include <stdint.h>
+
+#define PIANO_BOOT_REQUEST_RECORD_BYTES 64U
+#define PIANO_BOOT_REQUEST_PAGE_BYTES   4096U
+#define PIANO_BOOT_REQUEST_PAGES_BYTES  8192U
+
+/* Unified MultiBoot Entry-Table request targets (PIANO-NEXTv1 v1/v2):
+ *   0      = MENU (show interactive MultiBoot chooser with visible entries)
+ *   1..6   = Direct-boot EntryIndex = Target - 1 (1 = Entry[0] Android, 2..6 = Entry[1..5])
+ *
+ * Version 2 adds uint32_t HiddenMask at record offset 56..60 (bit i hides Entry[i] in menu;
+ * bit 0 is always cleared so Android is never hidden). Version 1 implies HiddenMask = 0. */
+#define PIANO_BOOT_REQUEST_MENU       0U
+#define PIANO_BOOT_REQUEST_ENTRY_BASE 1U
+#define PIANO_BOOT_REQUEST_MAX        6U
+
+/* Reads one 64-byte record; its stored CRC field at 36 is treated as zero. */
+uint32_t PianoBootRequestCrc32(const void *Record);
+/* Reads both target and hidden_mask from the 8 KiB ping-pong pages. */
+void PianoBootRequestRead(const void *Pages, const uint8_t Generation[16],
+                          unsigned *TargetOut, uint32_t *HiddenMaskOut);
+/* Convenience wrapper returning only target. */
+unsigned PianoBootRequestSelect(const void *Pages, const uint8_t Generation[16]);
+#endif

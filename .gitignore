@@ -1,0 +1,25 @@
+# Build outputs & staged binaries (never commit proprietary boot images or large blobs)
+build/
+selector/out/
+*.o
+*.elf
+*.img
+*.zip
+*.uefi
+*.fd
+*.bin
+
+# Python & caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/

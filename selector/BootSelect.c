@@ -1,0 +1,376 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Unified Entry-Table MultiBoot Pre-UEFI Selector (PIANO-MULTIv2, 1..6 OS entries)
+ * for Xiaomi Pad 8 Pro (piano) */
+#include "BootSelect.h"
+#include "BootRequest.h"
+#include "EarlyKeys.h"
+#include "EarlyTrace.h"
+
+#define KERNEL_FIRST 0xA8000000ULL
+#define KERNEL_END   0xB8000000ULL
+#define MAX_IMAGE    0x08000000ULL
+
+static void Trace(unsigned Stage, uint64_t Base, uint64_t Dtb) {
+#if defined(__aarch64__)
+  uint64_t El;
+  __asm__ volatile("mrs %0, CurrentEL" : "=r"(El));
+  if (El != 4) return;
+#endif
+  PianoBootSelectTrace(Stage, Base, Dtb);
+}
+
+typedef struct {
+  int Valid, Splash, StockRecovery, StockCharging, Keys;
+  uint32_t Total;
+  uint64_t Initrd, InitrdBytes;
+} FDT_RESULT;
+
+static uint32_t Be32(const uint8_t *P) {
+  return ((uint32_t)P[0] << 24) | ((uint32_t)P[1] << 16) | ((uint32_t)P[2] << 8) | P[3];
+}
+static uint64_t Be64(const uint8_t *P) { return ((uint64_t)Be32(P) << 32) | Be32(P + 4); }
+static int Equal(const uint8_t *P, size_t N, const char *Text) {
+  size_t I = 0;
+  while (Text[I]) { if (I >= N || P[I] != (uint8_t)Text[I]) return 0; ++I; }
+  return I == N;
+}
+static int Range(uint64_t First, uint64_t Bytes, uint64_t End) {
+  return Bytes && First <= End && Bytes <= End - First;
+}
+static int Overlap(uint64_t A, uint64_t N, uint64_t B, uint64_t M) {
+  return N && M && A < B + M && B < A + N;
+}
+static int Space(uint8_t C) { return C == ' ' || C == '\t' || C == '\n' || C == '\r'; }
+
+static void ParseBootArgs(const uint8_t *P, uint32_t N, int *StockRecovery, int *StockCharging) {
+  static const char StockKey[] = "bootmonitor.bootmode";
+  uint32_t I = 0, StockSeen = 0;
+  int StockValue = 0, ChargingValue = 0;
+  *StockRecovery = 0;
+  *StockCharging = 0;
+  if (!N || N > 16384 || P[N - 1]) return;
+  for (I = 0; I + 1 < N; ++I) if (!P[I]) return;
+  I = 0;
+  while (I + 1 < N) {
+    uint32_t Start, Length, K = sizeof(StockKey) - 1;
+    while (I + 1 < N && Space(P[I])) ++I;
+    Start = I;
+    while (I + 1 < N && !Space(P[I])) ++I;
+    Length = I - Start;
+    if (Length >= K && Equal(P + Start, K, StockKey) && (Length == K || P[Start + K] == '=')) {
+      ++StockSeen;
+      StockValue = Length == K + 9 && P[Start + K] == '=' && Equal(P + Start + K + 1, 8, "recovery");
+      ChargingValue = Length == K + 12 && P[Start + K] == '=' && Equal(P + Start + K + 1, 11, "poweroff_cg");
+    }
+  }
+  *StockRecovery = StockSeen == 1 && StockValue;
+  *StockCharging = StockSeen == 1 && ChargingValue;
+}
+
+static FDT_RESULT Walk(const void *Pointer, size_t Available) {
+  FDT_RESULT R = {0};
+  const uint8_t *P = Pointer;
+  uint32_t Total, Structure, Strings, Reserve, StringBytes, StructureBytes, Cursor, End;
+  uint32_t Depth = 0, RootSeen = 0, Chosen = 0, Args = 0, StartSeen = 0, EndSeen = 0;
+  uint32_t Reserved = 0, SplashNodes = 0, SplashRegs = 0;
+  uint32_t Controllers = 0, ControllerRegs = 0, Ees = 0, Buses = 0;
+  uint64_t InitrdStart = 0, InitrdEnd = 0;
+  uint8_t Kind[64];
+  int SplashReg = 0, ControllerReg = 0, Ee = 0, Bus = 0;
+  int Finished = 0, StockRecovery = 0, StockCharging = 0;
+  if (!P || Available < 40 || Be32(P) != 0xD00DFEEDU) return R;
+  Total = Be32(P + 4); Structure = Be32(P + 8); Strings = Be32(P + 12); Reserve = Be32(P + 16);
+  StringBytes = Be32(P + 32); StructureBytes = Be32(P + 36);
+  if (Total < 40 || Total > Available || Total > PIANO_SELECT_MAX_FDT || Be32(P + 20) < 17 || Be32(P + 24) > 17 ||
+      (Structure & 3) || (Reserve & 7) || Structure < 40 || Strings < 40 || Reserve < 40 ||
+      !Range(Structure, StructureBytes, Total) || StringBytes > Total - Strings || Strings > Total ||
+      Overlap(Structure, StructureBytes, Strings, StringBytes)) return R;
+  Cursor = Reserve;
+  for (;;) {
+    if (!Range(Cursor, 16, Total)) return R;
+    if (!Be64(P + Cursor) && !Be64(P + Cursor + 8)) { Cursor += 16; break; }
+    Cursor += 16;
+  }
+  if (Overlap(Reserve, Cursor - Reserve, Structure, StructureBytes) ||
+      Overlap(Reserve, Cursor - Reserve, Strings, StringBytes)) return R;
+  Cursor = Structure; End = Structure + StructureBytes;
+  while (Range(Cursor, 4, End)) {
+    uint32_t Token = Be32(P + Cursor); Cursor += 4;
+    if (Token == 1) {
+      uint32_t Start = Cursor, NameBytes;
+      while (Cursor < End && P[Cursor]) ++Cursor;
+      if (Cursor == End || Depth == sizeof(Kind)) return R;
+      NameBytes = Cursor - Start;
+      if (NameBytes > 255) return R;
+      Kind[Depth] = 0;
+      if (!Depth) { if (RootSeen || NameBytes) return R; RootSeen = 1; }
+      else if (Depth == 1 && Equal(P + Start, NameBytes, "chosen")) { Kind[Depth] = 1; ++Chosen; }
+      else if (Depth == 1 && Equal(P + Start, NameBytes, "reserved-memory")) { Kind[Depth] = 2; ++Reserved; }
+      else if (Depth == 2 && Kind[1] == 2 && Equal(P + Start, NameBytes, "splash_region")) { Kind[Depth] = 3; ++SplashNodes; }
+      else if (Depth == 1 && Equal(P + Start, NameBytes, "soc")) Kind[Depth] = 4;
+      else if (Depth == 2 && Kind[1] == 4 && Equal(P + Start, NameBytes, "qcom,spmi@c42d000")) { Kind[Depth] = 5; ++Controllers; }
+      ++Depth; Cursor = (Cursor + 4) & ~3U;
+      if (Cursor > End) return R;
+    } else if (Token == 2) {
+      if (!Depth) return R;
+      --Depth;
+    } else if (Token == 3) {
+      uint32_t Bytes, NameOffset, NameEnd;
+      const uint8_t *Value, *Name;
+      if (!Depth || !Range(Cursor, 8, End)) return R;
+      Bytes = Be32(P + Cursor); NameOffset = Be32(P + Cursor + 4); Cursor += 8;
+      if (NameOffset >= StringBytes || Bytes > End - Cursor) return R;
+      NameEnd = NameOffset;
+      while (NameEnd < StringBytes && P[Strings + NameEnd]) ++NameEnd;
+      if (NameEnd == StringBytes) return R;
+      Name = P + Strings + NameOffset; Value = P + Cursor;
+      if (Depth == 2 && Kind[1] == 1) {
+        if (Equal(Name, NameEnd - NameOffset, "bootargs")) { ++Args; ParseBootArgs(Value, Bytes, &StockRecovery, &StockCharging); }
+        else if (Equal(Name, NameEnd - NameOffset, "linux,initrd-start")) {
+          if ((Bytes != 4 && Bytes != 8) || StartSeen++) return R;
+          InitrdStart = Bytes == 8 ? Be64(Value) : Be32(Value);
+        } else if (Equal(Name, NameEnd - NameOffset, "linux,initrd-end")) {
+          if ((Bytes != 4 && Bytes != 8) || EndSeen++) return R;
+          InitrdEnd = Bytes == 8 ? Be64(Value) : Be32(Value);
+        }
+      } else if (Depth == 3 && Kind[2] == 3 && Equal(Name, NameEnd - NameOffset, "reg")) {
+        ++SplashRegs;
+        SplashReg = Bytes == 16 && Be64(Value) == 0xFC800000ULL && Be64(Value + 8) == 0x02B00000ULL;
+      } else if (Depth == 3 && Kind[2] == 5) {
+        if (Equal(Name, NameEnd - NameOffset, "reg")) {
+          static const uint32_t Expected[] = {0x0C42D000,0x4000,0x0C400000,0x3000,
+            0x0C500000,0x400000,0x0C440000,0x80000,0x0C4C0000,0x10000};
+          ++ControllerRegs; ControllerReg = Bytes == sizeof(Expected);
+          if (ControllerReg) for (unsigned I = 0; I < sizeof(Expected)/sizeof(Expected[0]); ++I)
+            if (Be32(Value + 4*I) != Expected[I]) ControllerReg = 0;
+        } else if (Equal(Name, NameEnd - NameOffset, "qcom,ee")) {
+          ++Ees; Ee = Bytes == 4 && Be32(Value) == 0;
+        } else if (Equal(Name, NameEnd - NameOffset, "qcom,bus-id")) {
+          ++Buses; Bus = Bytes == 4 && Be32(Value) == 0;
+        }
+      }
+      Cursor += Bytes;
+      if (Cursor > End - (3U & (0U - Cursor))) return R;
+      Cursor = (Cursor + 3U) & ~3U;
+    } else if (Token == 9) {
+      if (!RootSeen || Depth) return R;
+      Finished = 1; break;
+    } else if (Token != 4) return R;
+  }
+  if (!Finished || StartSeen != EndSeen || (StartSeen && (InitrdEnd <= InitrdStart))) return R;
+  R.Valid = 1;
+  R.Total = Total;
+  R.Initrd = InitrdStart;
+  R.InitrdBytes = StartSeen ? InitrdEnd - InitrdStart : 0;
+  R.StockRecovery = Chosen == 1 && Args == 1 && StockRecovery;
+  R.StockCharging = Chosen == 1 && Args == 1 && StockCharging;
+  R.Splash = Reserved == 1 && SplashNodes == 1 && SplashRegs == 1 && SplashReg;
+  R.Keys = Controllers == 1 && ControllerRegs == 1 && Ees == 1 && Buses == 1 && ControllerReg && Ee && Bus;
+  return R;
+}
+
+int PianoBootSelectSplashFromFdt(const void *Fdt, size_t Available) {
+  return Walk(Fdt, Available).Splash;
+}
+
+int PianoEarlySplashAllowed(const void *Fdt) {
+  uint64_t Address = (uintptr_t)Fdt;
+  if ((Address & 7) || Address < KERNEL_FIRST || !Range(Address, 40, KERNEL_END)) return 0;
+  return Walk(Fdt, (size_t)(KERNEL_END - Address < PIANO_SELECT_MAX_FDT ? KERNEL_END - Address : PIANO_SELECT_MAX_FDT)).Splash;
+}
+
+int PianoBootSelectKeysFromFdt(const void *Fdt, size_t Available) {
+  return Walk(Fdt, Available).Keys;
+}
+
+int PianoEarlyKeysAllowed(const void *Fdt) {
+  uint64_t Address = (uintptr_t)Fdt;
+  if ((Address & 7) || Address < KERNEL_FIRST || !Range(Address, 40, KERNEL_END)) return 0;
+  return Walk(Fdt, (size_t)(KERNEL_END - Address < PIANO_SELECT_MAX_FDT ? KERNEL_END - Address : PIANO_SELECT_MAX_FDT)).Keys;
+}
+
+static int EntryValid(const PIANO_BOOT_ENTRY *E, unsigned Index, uint64_t Floor, uint64_t Limit) {
+  if (E->EntryId != Index || E->Reserved0 || E->Reserved1 || E->Reserved2) return 0;
+  if (!(E->Flags & PIANO_EF_PRESENT) || (E->Flags & ~7U)) return 0;
+  if (E->IconKind > PIANO_ICON_UEFI || E->Name[0] == '\0' || E->Name[15] != '\0') return 0;
+
+  if (Index == 0U) {
+    return E->Kind == PIANO_ENTRY_KIND_ANDROID && !(E->Flags & PIANO_EF_HIDDEN) &&
+           !E->PayloadOff && !E->PayloadBytes && !E->Param0 && !E->Param1 &&
+           !E->Param2 && !E->Param3 && !E->Param4 && !E->Param5 && !E->Param6;
+  }
+
+  if (E->PayloadOff < Floor || (E->PayloadOff & 4095U) ||
+      E->PayloadBytes < 4096U || !Range(E->PayloadOff, E->PayloadBytes, Limit)) return 0;
+  uint64_t PEnd = E->PayloadOff + E->PayloadBytes;
+
+  if (E->Kind == PIANO_ENTRY_KIND_UEFI_SUNUEFI) {
+    /* Param0=BootShimOff, Param1=BootShimBytes, Param2=FdBytes, Param3=AppOff, Param4=AppBytes */
+    if (E->Param0 < E->PayloadOff || (E->Param0 & 3U) || !E->Param1 || !E->Param2 ||
+        E->Param1 > MAX_IMAGE || E->Param2 > MAX_IMAGE ||
+        !Range(E->Param0, E->Param1 + E->Param2, PEnd) ||
+        E->Param3 < E->PayloadOff || (E->Param3 & 4095U) || E->Param4 < 64 ||
+        !Range(E->Param3, E->Param4, PEnd) ||
+        Overlap(E->Param0, E->Param1 + E->Param2, E->Param3, E->Param4) ||
+        E->Param5 || E->Param6) return 0;
+    return 1;
+  }
+
+  if (E->Kind == PIANO_ENTRY_KIND_UEFI_RAW) {
+    /* Param0=EntryOff, Param1=EntryBytes */
+    if (E->Param0 < E->PayloadOff || (E->Param0 & 4095U) ||
+        E->Param1 < 64 || E->Param1 > 0x02000000ULL ||
+        !Range(E->Param0, E->Param1, PEnd) ||
+        E->Param2 || E->Param3 || E->Param4 || E->Param5 || E->Param6) return 0;
+    return 1;
+  }
+
+  if (E->Kind == PIANO_ENTRY_KIND_AUXOS) {
+    /* Param0=KLz4Off, Param1=KLz4B, Param2=KRawB, Param3=DtbOff, Param4=DtbB, Param5=RdOff, Param6=RdB */
+    if ((E->Param0 & 4095U) || E->Param0 < E->PayloadOff || E->Param1 < 64 ||
+        E->Param2 < 64 || E->Param2 > 0x03000000ULL || !Range(E->Param0, E->Param1, PEnd) ||
+        (E->Param3 & 4095U) || E->Param3 < E->PayloadOff || E->Param4 < 64 ||
+        E->Param4 > PIANO_AUX_DTB_CAPACITY || !Range(E->Param3, E->Param4, PEnd) ||
+        (E->Param5 & 4095U) || E->Param5 < E->PayloadOff || E->Param6 < 64 ||
+        E->Param6 > 0x00100000ULL || !Range(E->Param5, E->Param6, PEnd)) return 0;
+    return 1;
+  }
+
+  return 0;
+}
+
+static int EntryZeroed(const PIANO_BOOT_ENTRY *E) {
+  const uint8_t *P = (const uint8_t *)E;
+  for (size_t I = 0; I < sizeof(*E); ++I) if (P[I]) return 0;
+  return 1;
+}
+
+int PianoBootSelectMetadataValid(const PIANO_MULTI_META *M, uint64_t SelectorBytes) {
+  static const char Magic[16] = "PIANO-MULTIv2\0\0";
+  unsigned I;
+  int64_t Target;
+  if (!M || M->Version != 2U || M->Size != sizeof(*M) || M->Flags != 0U) return 0;
+  for (I = 0; I < 16U; ++I) if (M->Magic[I] != Magic[I]) return 0;
+  for (I = 0; I < sizeof(M->Reserved); ++I) if (M->Reserved[I] != 0U) return 0;
+  if (M->EntryCount < 1U || M->EntryCount > PIANO_MAX_ENTRIES) return 0;
+
+  if (M->OriginalImageSize < 64 || M->OriginalImageSize > MAX_IMAGE ||
+      M->SelectorOffset < M->OriginalImageSize || (M->SelectorOffset & 4095U) ||
+      !SelectorBytes || !Range(M->SelectorOffset, SelectorBytes, M->ContainerBytes) ||
+      M->ContainerBytes > MAX_IMAGE ||
+      ((M->OriginalCode0 & 0xFFFFU) != 0x5A4DU && M->OriginalCode0 != 0xD503201FU) ||
+      (M->OriginalCode1 >> 26) != 5U) return 0;
+
+  uint64_t Floor = M->SelectorOffset + SelectorBytes;
+  for (I = 0; I < M->EntryCount; ++I) {
+    if (!EntryValid(&M->Entries[I], I, Floor, M->ContainerBytes)) return 0;
+  }
+  for (I = M->EntryCount; I < PIANO_MAX_ENTRIES; ++I) {
+    if (!EntryZeroed(&M->Entries[I])) return 0;
+  }
+
+  if (M->PogoFwOff || M->PogoFwBytes) {
+    if (M->PogoFwOff < Floor || (M->PogoFwOff & 4095U) ||
+        M->PogoFwBytes < 64 || M->PogoFwBytes > 0x20000U ||
+        !Range(M->PogoFwOff, M->PogoFwBytes, M->ContainerBytes))
+      return 0;
+  }
+
+  Target = 4 + ((int64_t)(int32_t)(M->OriginalCode1 << 6) >> 4);
+  return Target >= 64 && (uint64_t)Target < M->OriginalImageSize;
+}
+
+int PianoBootSelectLayoutValid(const PIANO_MULTI_META *M, uint64_t Base,
+  uint64_t SelectorBytes, uint64_t Dtb, uint64_t DtbBytes, uint64_t Initrd, uint64_t InitrdBytes) {
+  if (!PianoBootSelectMetadataValid(M, SelectorBytes) || (Base & 0x1FFFFF) || Base < KERNEL_FIRST ||
+      !Range(Base, M->ContainerBytes, KERNEL_END) || Dtb < KERNEL_FIRST || DtbBytes > PIANO_SELECT_MAX_FDT ||
+      !Range(Dtb, DtbBytes, KERNEL_END) || Overlap(Base, M->ContainerBytes, Dtb, DtbBytes)) return 0;
+  if (InitrdBytes && (Initrd < KERNEL_FIRST || !Range(Initrd, InitrdBytes, KERNEL_END) ||
+      Overlap(Base, M->ContainerBytes, Initrd, InitrdBytes) || Overlap(Dtb, DtbBytes, Initrd, InitrdBytes))) return 0;
+  return 1;
+}
+
+static unsigned CountVisible(const PIANO_MULTI_META *M, uint32_t HiddenMask) {
+  unsigned N = 0U;
+  for (unsigned I = 0; I < M->EntryCount; ++I) {
+    if (I == 0U) { ++N; continue; }
+    if ((M->Entries[I].Flags & PIANO_EF_HIDDEN) || (HiddenMask & (1U << I))) continue;
+    ++N;
+  }
+  return N;
+}
+
+int PianoBootSelectEntry(const PIANO_MULTI_META *M, const void *Fdt, uint64_t Base, uint64_t SelectorBytes) {
+  FDT_RESULT R;
+  unsigned Requested = PIANO_BOOT_REQUEST_MENU;
+  uint32_t HiddenMask = 0U;
+  uint64_t Address = (uintptr_t)Fdt;
+  if (!PianoBootSelectMetadataValid(M, SelectorBytes) || Base > UINT64_MAX - M->ContainerBytes)
+    return PIANO_SELECT_INVALID_METADATA;
+  Trace(2, Base, Address);
+  if ((Address & 7) || Address < KERNEL_FIRST || !Range(Address, 40, KERNEL_END))
+    return 0;
+  Trace(3, Base, Address);
+  R = Walk(Fdt, (size_t)(KERNEL_END - Address < PIANO_SELECT_MAX_FDT ? KERNEL_END - Address : PIANO_SELECT_MAX_FDT));
+  if (!R.Valid || !PianoBootSelectLayoutValid(M, Base, SelectorBytes, Address, R.Total, R.Initrd, R.InitrdBytes))
+    return 0;
+
+  if (R.StockCharging || R.StockRecovery) {
+    Trace(4, Base, Address);
+    return 0;
+  }
+
+  uint64_t Pages = (M->OriginalImageSize + 4095U) & ~4095ULL;
+  if (Pages <= M->SelectorOffset && PIANO_BOOT_REQUEST_PAGES_BYTES <= M->SelectorOffset - Pages) {
+    PianoBootRequestRead((const void *)(uintptr_t)(Base + Pages), M->BundleSha256, &Requested, &HiddenMask);
+  }
+
+  /* Hardware safety hatch: holding Vol+ or Vol- after ABL handoff forces the interactive menu
+   * AND reveals all installed entries even if hidden! */
+  int ForceMenu = 0;
+#if defined(__aarch64__) && defined(PIANO_EARLY_CHOOSER) && !defined(PIANO_HOST_TEST)
+  if (R.Keys) {
+    PIANO_EARLY_KEYS EarlyKeys;
+    uint8_t KeyBits = 0;
+    if (PianoEarlyKeysStart(Fdt, &EarlyKeys) && PianoEarlyKeysSample(&EarlyKeys, &KeyBits)) {
+      if (KeyBits & (PIANO_EARLY_KEY_UP | PIANO_EARLY_KEY_DOWN)) ForceMenu = 1;
+    }
+  }
+#endif
+
+  /* Direct-boot entry (Target = 1..EntryCount -> EntryIndex = Target - 1) */
+  if (!ForceMenu && Requested >= PIANO_BOOT_REQUEST_ENTRY_BASE && Requested <= M->EntryCount) {
+    unsigned Idx = Requested - PIANO_BOOT_REQUEST_ENTRY_BASE;
+    Trace(Idx == 0U ? 4U : 5U, Base, Address);
+    return (int)Idx;
+  }
+
+  uint32_t EffectiveHidden = ForceMenu ? 0U : HiddenMask;
+  if (CountVisible(M, EffectiveHidden) < 2U) {
+    /* Only Android is visible (all other OSes removed or hidden) -> straight to Android */
+    Trace(4, Base, Address);
+    return 0;
+  }
+
+#if defined(__aarch64__) && defined(PIANO_EARLY_CHOOSER)
+  {
+    const uint8_t *PogoFwLz4 = NULL;
+    size_t PogoFwLz4Bytes = 0;
+    if (M->PogoFwOff && M->PogoFwBytes) {
+      PogoFwLz4 = (const uint8_t *)(uintptr_t)(Base + M->PogoFwOff);
+      PogoFwLz4Bytes = (size_t)M->PogoFwBytes;
+    }
+    unsigned DefaultIdx = (Requested >= PIANO_BOOT_REQUEST_ENTRY_BASE && Requested <= M->EntryCount)
+                            ? (Requested - PIANO_BOOT_REQUEST_ENTRY_BASE)
+                            : 0U;
+    unsigned Chosen = PianoEarlyChoose(Fdt, M, EffectiveHidden, DefaultIdx,
+                                       Base + M->SelectorOffset, SelectorBytes,
+                                       PogoFwLz4, PogoFwLz4Bytes);
+    return (Chosen < M->EntryCount) ? (int)Chosen : 0;
+  }
+#else
+  return (Requested >= PIANO_BOOT_REQUEST_ENTRY_BASE && Requested <= M->EntryCount)
+           ? (int)(Requested - PIANO_BOOT_REQUEST_ENTRY_BASE)
+           : 0;
+#endif
+}
