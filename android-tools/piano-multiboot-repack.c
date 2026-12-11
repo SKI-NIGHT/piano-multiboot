@@ -1227,6 +1227,7 @@ int main(int argc, char **argv) {
          "  --device PATH           96 MiB BOOT block device or file\n"
          "  --payload-dir DIR       directory with policy.json, selector.bin, bootshim.bin, and .uefi files\n"
          "  --entries-file CONF     entries.conf listing secondary OS entries (KEY|NAME|ICON|ACCENT|PATH)\n"
+         "  export-entries --device BOOT --output DIR  export entries into an existing empty directory\n"
          "  --entry-id N            AuxiliaryOS entry number for windows-direct[-info]\n"
          "  --entry-output PATH     also save the modified AuxiliaryOS .uefi\n"
          "  --entry SPEC            add secondary entry (PATH or NAME|ICON|ACCENT|PATH; repeatable up to 5)\n"
@@ -1303,7 +1304,8 @@ int main(int argc, char **argv) {
   }
 
   if (direct_windows == 0) windows_menu_seconds = -1;
-  if (direct_windows == 1 && windows_menu_seconds == -2) windows_menu_seconds = 0;
+  if (direct_windows == 1 && windows_menu_seconds == -2)
+    windows_menu_seconds = AUX_DEFAULT_WINDOWS_MENU_SECONDS;
 
   /* 1. Unified inspect-uefi */
   if (!strcmp(action, "inspect-uefi")) {
@@ -1319,14 +1321,16 @@ int main(int argc, char **argv) {
     printf("{\"valid\":%s,\"source_format\":\"%s\",\"kind\":\"%s\","
            "\"suggested_name\":\"%s\",\"suggested_icon\":\"%s\",\"suggested_accent\":\"#%06x\","
            "\"needs_base_sunuefi\":%s,\"needs_bootshim\":%s,"
-           "\"has_fvh\":%s,\"has_fdt\":%s,\"has_autoboot\":%s,\"windows_menu_seconds\":%d,\"dtb_matches_piano\":%s,"
+           "\"has_fvh\":%s,\"has_fdt\":%s,\"has_autoboot\":%s,\"windows_menu_seconds\":%d,"
+           "\"current_autoboot_script\":%s,\"dtb_matches_piano\":%s,"
            "\"dtb_model\":\"%s\",\"file_bytes\":%zu,\"payload_bytes\":%" PRIu64
            ",\"pogo_bytes\":%" PRIu64 ",\"sha256\":\"%s\",\"error\":\"%s\"}\n",
            r.valid ? "true" : "false", r.source_format, up_kind_name(r.detected_kind),
            r.suggested_name, up_icon_name(r.suggested_icon), r.suggested_accent & 0xFFFFFFu,
            r.needs_base_sunuefi ? "true" : "false", r.needs_bootshim ? "true" : "false",
            r.has_fvh ? "true" : "false", r.has_fdt ? "true" : "false",
-           r.has_autoboot ? "true" : "false", r.windows_menu_seconds, r.dtb_matches_piano ? "true" : "false",
+           r.has_autoboot ? "true" : "false", r.windows_menu_seconds,
+           r.current_autoboot_script ? "true" : "false", r.dtb_matches_piano ? "true" : "false",
            model_esc, raw.size, r.payload_bytes, r.pogo_bytes, sha_hex, err_esc);
     free(raw.data);
     return r.valid ? 0 : 2;
@@ -1409,9 +1413,56 @@ int main(int argc, char **argv) {
     require(r.valid && r.detected_kind == PIANO_ENTRY_KIND_AUXOS, "entry is not AuxiliaryOS");
     char sha[65];
     hex_encode(mi.entry_sha[entry_id], 32, sha);
-    printf("{\"kind\":\"auxos\",\"has_autoboot\":%s,\"windows_menu_seconds\":%d,\"sha256\":\"%s\"}\n",
-           r.has_autoboot ? "true" : "false", r.windows_menu_seconds, sha);
+    printf("{\"kind\":\"auxos\",\"has_autoboot\":%s,\"windows_menu_seconds\":%d,"
+           "\"current_autoboot_script\":%s,\"sha256\":\"%s\"}\n",
+           r.has_autoboot ? "true" : "false", r.windows_menu_seconds,
+           r.current_autoboot_script ? "true" : "false", sha);
     free(entry.data); free(stock.data); free(cur.data);
+    return 0;
+  }
+
+  if (!strcmp(action, "export-entries")) {
+    require(device && output && !execute, "export-entries requires --device and --output DIR");
+    require(!strpbrk(output, "|\r\n"), "invalid export directory");
+    struct blob image = read_file_exact(device, BOOT_BYTES);
+    require(image.size == BOOT_BYTES, "BOOT image must be 96 MiB");
+    struct multiv2_inspect mi;
+    struct blob stock = restore_multiv2_boot(image.data, &mi);
+    free(stock.data);
+    struct payload_bundle_v2 pb = bundle_from_boot(image.data, &mi);
+    free(image.data);
+
+    char manifest[4096] = "# Piano MultiBoot v2 entries: KEY|NAME|ICON|ACCENT|PATH\n";
+    size_t used = strlen(manifest);
+    char generation[33];
+    hex_encode(mi.bundle_sha, 16, generation);
+    for (uint32_t i = 0; i < pb.sec_count; ++i) {
+      const struct loaded_entry *entry = &pb.sec[i];
+      char name[16], path[512], key[64];
+      require(memchr(entry->name, '\0', sizeof(entry->name)) &&
+              !up_validate_entry_name(entry->name, name, NULL, 0) &&
+              !memcmp(name, entry->name, sizeof(name)), "invalid BOOT entry name");
+      require(entry->icon <= PIANO_ICON_UEFI && entry->accent <= 0xffffffu,
+              "invalid BOOT entry appearance");
+      snprintf(key, sizeof(key), "boot-%s-%u", generation, i + 1);
+      int n = snprintf(path, sizeof(path), "%s/%s.uefi", output, key);
+      require(n > 0 && (size_t)n < sizeof(path), "export path too long");
+      n = snprintf(manifest + used, sizeof(manifest) - used, "%s|%s|%s|%06X|%s\n",
+                   key, name, up_icon_name(entry->icon), entry->accent, path);
+      require(n > 0 && (size_t)n < sizeof(manifest) - used, "entry manifest too large");
+      used += (size_t)n;
+      struct stat st;
+      require(lstat(path, &st) != 0 && errno == ENOENT, "export destination already exists");
+      write_target_verified(path, entry->data.data, entry->data.size);
+    }
+    char path[512];
+    int n = snprintf(path, sizeof(path), "%s/entries.conf", output);
+    require(n > 0 && (size_t)n < sizeof(path), "export path too long");
+    struct stat st;
+    require(lstat(path, &st) != 0 && errno == ENOENT, "export manifest already exists");
+    write_target_verified(path, (const unsigned char *)manifest, used);
+    free_bundle_v2(&pb);
+    printf("{\"generation\":\"%s\"}\n", generation);
     return 0;
   }
 
@@ -1450,11 +1501,13 @@ int main(int argc, char **argv) {
       if (mi.has_req) PianoBootRequestRead(mi.req_pages, mi.bundle_sha, &req_t, &hidden_mask);
       hidden_mask &= ((1u << mi.meta.EntryCount) - 1u) & ~1u;
 
-      int same_core = 0, same_sel = 0;
+      int same_sel = 0, same_pogo = 0, same_entries = 0;
       if (payload_dir) {
         struct payload_bundle_v2 pb = load_payloads_v2(payload_dir, active_specs, active_spec_count, use_explicit_specs);
         same_sel  = !memcmp(mi.sel_sha, pb.sel_sha, 32);
-        same_core = same_sel && !memcmp(mi.bundle_sha, pb.bundle_sha, 32);
+        same_entries = !memcmp(mi.bundle_sha, pb.bundle_sha, 32);
+        for (uint32_t i = 0; same_entries && i < pb.sec_count; ++i)
+          same_entries = !memcmp(mi.entry_sha[i + 1], pb.sec[i].hdr.file_sha, 32);
         /* Standalone Pogo firmware is outside BundleSha256 (entry table ABI).
          * Compare the effective firmware separately so upgrades do not skip it. */
         const unsigned char *expected_pogo = NULL;
@@ -1470,12 +1523,11 @@ int main(int argc, char **argv) {
             break;
           }
         }
-        if (mi.meta.PogoFwBytes != expected_pogo_bytes ||
-            (expected_pogo_bytes &&
-             (mi.meta.PogoFwOff > BOOT_BYTES - PAGE ||
-              expected_pogo_bytes > BOOT_BYTES - PAGE - mi.meta.PogoFwOff ||
-              memcmp(img.data + PAGE + mi.meta.PogoFwOff, expected_pogo, expected_pogo_bytes))))
-          same_core = 0;
+        same_pogo = mi.meta.PogoFwBytes == expected_pogo_bytes &&
+          (!expected_pogo_bytes ||
+           (mi.meta.PogoFwOff <= BOOT_BYTES - PAGE &&
+            expected_pogo_bytes <= BOOT_BYTES - PAGE - mi.meta.PogoFwOff &&
+            !memcmp(img.data + PAGE + mi.meta.PogoFwOff, expected_pogo, expected_pogo_bytes)));
         free_bundle_v2(&pb);
       }
 
@@ -1489,7 +1541,7 @@ int main(int argc, char **argv) {
 
       printf("{\"wrapped\":true,\"format\":\"PIANO-MULTIv2\",\"foreign_wrapper\":false,"
              "\"entry_count\":%u,\"max_entries\":%u,\"hidden_mask\":%u,"
-             "\"same_core\":%s,\"same_selector\":%s,"
+             "\"same_core\":%s,\"same_selector\":%s,\"same_pogo\":%s,\"same_entries\":%s,"
              "\"kernel_matches_running\":%s,\"needs_ota_update\":false,"
              "\"boot_kernel_release\":\"%s\",\"running_kernel_release\":\"%s\","
              "\"target\":%u,\"target_name\":\"%s\",\"generation\":\"%s\","
@@ -1497,7 +1549,8 @@ int main(int argc, char **argv) {
              ",\"boot_free_bytes\":%" PRIu64 ",\"boot_max_bytes\":%u,"
              "\"stock_sha256\":\"%s\",\"lossless_restore_ok\":true,\"entries\":",
              mi.meta.EntryCount, PIANO_MAX_ENTRIES, hidden_mask,
-             same_core ? "true" : "false", same_sel ? "true" : "false",
+             same_sel && same_pogo && same_entries ? "true" : "false",
+             same_sel ? "true" : "false", same_pogo ? "true" : "false", same_entries ? "true" : "false",
              kmatch ? "true" : "false",
              boot_rel_esc, run_rel_esc, req_t, tname, gen_hex,
              mi.meta.ContainerBytes, mi.boot_used_bytes, free_bytes, BOOT_BYTES, stock_hex);

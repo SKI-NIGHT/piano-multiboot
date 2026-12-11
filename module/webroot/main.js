@@ -58,6 +58,7 @@ const I18N = {
     directWinSaved: 'Windows 直启设置已保存',
     directWinLiveOnly: '当前 BOOT 已更新。模块缓存没有相同条目，重新安装多系统时请检查条目。',
     directWinSave: '保存直启设置',
+    directWinScriptWarning: '直启脚本需要更新。请保存设置，更新这个条目的脚本。',
     confirmAddBtn: '写入并添加到 BOOT',
     confirmAddStagedBtn: '加入待安装列表',
     upgModalTitle: '升级条目 · {name}',
@@ -98,9 +99,14 @@ const I18N = {
     otaMigTitle: '可一键升级为 MultiBoot v2',
     otaMigDesc: '已校验原厂内核，无需电脑即可无损升级',
     otaMigBtn: '立即升级',
-    otaCoreTitle: '多系统核心或条目表待同步',
-    otaCoreDesc: '一键写入最新核心与条目配置',
-    otaCoreBtn: '立即同步',
+    otaCoreTitle: '引导组件可更新',
+    otaCoreDesc: '待更新组件：{components}。保留当前已安装条目。',
+    otaCoreBtn: '更新引导组件',
+    otaComponentSelector: '多系统 Selector',
+    otaComponentPogo: 'Pogo 键盘固件',
+    entryCacheErrorTitle: '引导条目缓存更新失败',
+    entryCacheErrorDesc: '无法从当前 BOOT 重建条目缓存。检查可用空间后刷新页面。',
+    entrySourceBoot: '从 BOOT 读取',
     installTitle: '安装 / 同步 MultiBoot v2？',
     installBody: '将保留当前 Android 原厂内核并写入最新条目表，写入后自动 96 MB 读回校验。',
     installFirstTitle: '安装 MultiBoot v2 到槽位 {slot}？',
@@ -207,6 +213,7 @@ const I18N = {
     directWinSaved: 'Windows direct boot settings saved',
     directWinLiveOnly: 'Current BOOT updated. No matching cached entry was found. Check your entries before reinstalling.',
     directWinSave: 'Save direct boot settings',
+    directWinScriptWarning: 'The direct boot script needs an update. Save to update this entry.',
     confirmAddBtn: 'Import & Write to BOOT',
     confirmAddStagedBtn: 'Add to Install Queue',
     upgModalTitle: 'Upgrade Entry · {name}',
@@ -247,9 +254,14 @@ const I18N = {
     otaMigTitle: 'Ready to Upgrade to MultiBoot v2',
     otaMigDesc: 'Stock kernel verified; lossless upgrade without PC',
     otaMigBtn: 'Upgrade Now',
-    otaCoreTitle: 'MultiBoot Sync Available',
-    otaCoreDesc: 'Write latest core & entry table',
-    otaCoreBtn: 'Sync Now',
+    otaCoreTitle: 'Boot Component Updates',
+    otaCoreDesc: 'Updates available for {components}. Installed entries will be kept.',
+    otaCoreBtn: 'Update Boot Components',
+    otaComponentSelector: 'MultiBoot Selector',
+    otaComponentPogo: 'Pogo keyboard firmware',
+    entryCacheErrorTitle: 'Could Not Refresh the Entry Cache',
+    entryCacheErrorDesc: 'The entry cache could not be rebuilt from BOOT. Check available storage and refresh.',
+    entrySourceBoot: 'Read from BOOT',
     installTitle: 'Install / Sync MultiBoot v2?',
     installBody: 'Wraps stock BOOT with 96 MB readback verification.',
     installFirstTitle: 'Install MultiBoot v2 to Slot {slot}?',
@@ -376,7 +388,8 @@ function execAction(action, ...args) {
   });
   return new Promise((resolve, reject) => {
     const cb = 'piano_mb_cb_' + (++cbCounter);
-    const ms = (action === 'fast-status' || action === 'quick-status' || action === 'browse-dir' || action === 'set-hidden' || action === 'switch' || action === 'start-op' || action === 'poll-op') ? 15000 : 180000;
+    const ms = action === 'quick-status' ? 45000
+      : (action === 'fast-status' || action === 'browse-dir' || action === 'set-hidden' || action === 'switch' || action === 'start-op' || action === 'poll-op') ? 15000 : 180000;
     const timer = setTimeout(() => { delete window[cb]; reject(new Error(t('timeout'))); }, ms);
     window[cb] = (code, stdout, stderr) => {
       clearTimeout(timer);
@@ -430,7 +443,7 @@ function mergedEntries(st) {
   const hasBuiltin = (cfg) => !!cfg && builtins.has(cfg.key);
   if (st.wrapped && live.length > 0) {
     // An offline BOOT can have a different entry order and different files.
-    const configMatches = !st.partial && st.same_core === true;
+    const configMatches = !st.partial && st.same_entries === true;
     return live.map((e) => {
       const cfg = configMatches && e.id > 0 ? cfgs.find((c) => c.id === e.id && c.name === e.name) : null;
       return Object.assign({}, e, {
@@ -456,6 +469,9 @@ function mergedEntries(st) {
 }
 
 function entrySourceText(entry) {
+  if (entry.is_custom && /^boot-[0-9a-f]{32}-[1-5]\.uefi$/.test(entry.source_label || '')) {
+    return t('entrySourceBoot');
+  }
   if (entry.is_custom) return entry.source_label || '';
   return entry.has_builtin ? t('builtinTag') : '';
 }
@@ -737,11 +753,17 @@ function renderState() {
     capWrap.classList.add('hidden');
   }
 
-  /* Dynamic OTA / Install / Migration / Sync Card */
+  /* Dynamic OTA / Install / Migration / Component Update Card */
   let otaNeedsSelection = false;
+  const components = bootComponentUpdates(st);
+  const cacheFailed = st && st.wrapped && st.same_entries === false;
   if (st) {
     const oSlot = st.other_slot || '';
-    if (otaState === 'pre_reboot_ota' || otaState === 'pre_reboot_ota_candidate') {
+    if (cacheFailed) {
+      otaCard.className = 'card ota-card warn';
+      otaTitle.textContent = t('entryCacheErrorTitle');
+      otaDesc.textContent = t('entryCacheErrorDesc');
+    } else if (otaState === 'pre_reboot_ota' || otaState === 'pre_reboot_ota_candidate') {
       otaCard.className = 'card ota-card';
       otaTitle.textContent = fmt('otaPreTitle', { slot: oSlot });
       otaDesc.textContent = fmt('otaPreDesc', { slot: oSlot });
@@ -782,10 +804,10 @@ function renderState() {
       otaBtn.classList.remove('hidden');
       pendingOtaFn = triggerInstallActive;
       otaNeedsSelection = cfgEntries.length === 0;
-    } else if (st.wrapped && !st.same_core && st.kernel_matches_running) {
+    } else if (components.length && st.kernel_matches_running) {
       otaCard.className = 'card ota-card';
       otaTitle.textContent = t('otaCoreTitle');
-      otaDesc.textContent = t('otaCoreDesc');
+      otaDesc.textContent = fmt('otaCoreDesc', { components: components.join(' / ') });
       otaBtn.textContent = t('otaCoreBtn');
       otaBtn.classList.remove('hidden');
       pendingOtaFn = triggerInstallActive;
@@ -795,7 +817,7 @@ function renderState() {
   const canSwitch = !busy && st && st.wrapped;
   const canWrite = !busy && st && !st.partial && !foreignBlocked && st.kernel_matches_running;
   const canStage = !busy && st && !foreignBlocked;
-  const canMutateEntries = (st && st.wrapped) ? canWrite : canStage;
+  const canMutateEntries = (st && st.wrapped) ? canWrite && !cacheFailed : canStage;
   const canInact = !busy && st && st.can_patch_inactive && otaState !== 'ota_in_progress';
 
   renderBootModes(st);
@@ -947,7 +969,7 @@ function applyHeavyDelta(res, action) {
   if (typeof res.boot_used_bytes === 'number') curStatus.boot_used_bytes = res.boot_used_bytes;
   if (typeof res.boot_free_bytes === 'number') curStatus.boot_free_bytes = res.boot_free_bytes;
   if (Array.isArray(res.entries) && res.entries.length > 0) curStatus.entries = res.entries;
-  return !!(res.wrapped && Array.isArray(res.entries) && res.entries.length > 0);
+  return false; // Refresh cache and component status after rewriting BOOT.
 }
 
 async function runStagedOp(action, args, okMsg) {
@@ -1102,7 +1124,9 @@ function renderDirectOptions(prefix, info, defaultEnabled) {
   const seconds = $(prefix + '-dw-seconds');
   $(prefix + '-row-dw').classList.toggle('hidden', !isAux);
   checkbox.checked = !!(isAux && (info.has_autoboot || defaultEnabled));
-  seconds.value = String(info && info.windows_menu_seconds >= 0 ? info.windows_menu_seconds : 0);
+  const configuredSeconds = info?.windows_menu_seconds;
+  seconds.value = String(Number.isInteger(configuredSeconds) && configuredSeconds >= 0
+    ? configuredSeconds : 3);
   seconds.disabled = !checkbox.checked;
 }
 
@@ -1222,8 +1246,9 @@ async function openWindowsDirectSettings(entry) {
     if (upgTarget !== target) return;
     if (!info || info.kind !== 'auxos') throw new Error(t('failed'));
     target.info = info;
-    $('upg-staged').className = 'aux-staged ok';
-    $('upg-staged-result').textContent = '';
+    const scriptNeedsUpdate = info.has_autoboot && info.current_autoboot_script === false;
+    $('upg-staged').className = scriptNeedsUpdate ? 'aux-staged err' : 'aux-staged ok';
+    $('upg-staged-result').textContent = scriptNeedsUpdate ? t('directWinScriptWarning') : '';
     renderDirectOptions('upg', info, false);
     $('upg-controls').classList.remove('hidden');
   } catch (e) {
@@ -1427,14 +1452,24 @@ async function refresh(useFastFirst = true) {
   }
 }
 
+function bootComponentUpdates(st) {
+  if (!st || !st.wrapped || st.partial) return [];
+  const updates = [];
+  if (st.same_selector === false) updates.push(t('otaComponentSelector'));
+  if (st.same_pogo === false) updates.push(t('otaComponentPogo'));
+  return updates;
+}
+
 function triggerInstallActive() {
   const isWrapped = !!(curStatus && curStatus.wrapped);
   const cfgs = (curStatus && Array.isArray(curStatus.config_entries)) ? curStatus.config_entries : [];
   const names = cfgs.map((c) => c.name).join(' / ');
-  const title = !isWrapped
+  const updates = bootComponentUpdates(curStatus);
+  const title = updates.length ? t('otaCoreTitle') : !isWrapped
     ? fmt('installFirstTitle', { slot: (curStatus && curStatus.slot) || '' })
     : t('installTitle');
-  const body = (!isWrapped && cfgs.length > 0)
+  const body = updates.length ? fmt('otaCoreDesc', { components: updates.join(' / ') })
+    : (!isWrapped && cfgs.length > 0)
     ? fmt('installFirstBody', { count: cfgs.length, names })
     : t('installBody');
   openConfirm(title, body, async () => {

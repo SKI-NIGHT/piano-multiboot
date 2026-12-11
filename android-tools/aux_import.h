@@ -63,11 +63,13 @@ static int parse_cpio_hex8(const uint8_t *p, uint32_t *out) {
   return 0;
 }
 
-static int cpio_find_trailer(const uint8_t *rd, size_t rlen, size_t *trailer_off, uint32_t *max_ino, int *has_autoboot) {
+static int cpio_find_trailer(const uint8_t *rd, size_t rlen, size_t *trailer_off, uint32_t *max_ino,
+                             int *has_autoboot, int *current_script) {
   if (rlen < 110u || (memcmp(rd, "070701", 6) && memcmp(rd, "070702", 6))) return -1;
   size_t pos = 0;
   uint32_t max_i = 0x200000u;
   int found_ab = 0;
+  int found_script = 0;
   while (pos + 110u <= rlen && (!memcmp(rd + pos, "070701", 6) || !memcmp(rd + pos, "070702", 6))) {
     uint32_t ino = 0, fsz = 0, nsz = 0;
     if (parse_cpio_hex8(rd + pos + 6, &ino) ||
@@ -80,6 +82,7 @@ static int cpio_find_trailer(const uint8_t *rd, size_t rlen, size_t *trailer_off
       if (trailer_off) *trailer_off = pos;
       if (max_ino) *max_ino = max_i;
       if (has_autoboot) *has_autoboot = found_ab;
+      if (current_script) *current_script = found_script;
       return 0;
     }
     if (rd[pos + 110u + nsz - 1u] != 0) return -1;
@@ -87,6 +90,11 @@ static int cpio_find_trailer(const uint8_t *rd, size_t rlen, size_t *trailer_off
         !strcmp(name, "./etc/esysmgr/units/autoboot-windows.yaml")) found_ab = 1;
     size_t doff = (pos + 110u + nsz + 3u) & ~(size_t)3u;
     if (doff > rlen || fsz > rlen - doff) return -1;
+    if (nsz > 2u && !memcmp(name, "./", 2)) name += 2;
+    if (current_script && !strcmp(name, "etc/esysmgr/piano-autoboot-windows.sh")) {
+      found_script = fsz == sizeof(kAutobootWindowsScript) - 1u &&
+                     !memcmp(rd + doff, kAutobootWindowsScript, fsz);
+    }
     pos = (doff + fsz + 3u) & ~(size_t)3u;
   }
   return -1;
@@ -148,7 +156,7 @@ static struct aux_inspect_result inspect_aux_buffer(const uint8_t *buf, size_t l
     r.pogo_fw_bytes = aux_le64(buf + 96);
     r.initrd_off = (size_t)i;
     r.initrd_len = (size_t)is;
-    cpio_find_trailer(buf + i, (size_t)is, NULL, NULL, &r.has_autoboot);
+    cpio_find_trailer(buf + i, (size_t)is, NULL, NULL, &r.has_autoboot, NULL);
     snprintf(r.dtb_model, sizeof(r.dtb_model), "PIANO-WINAUXv1 container");
     return r;
   }
@@ -219,7 +227,7 @@ static struct aux_inspect_result inspect_aux_buffer(const uint8_t *buf, size_t l
   /* Validate uncompressed newc cpio initramfs + TRAILER!!! */
   const uint8_t *rd = buf + r_off;
   int has_ab = 0;
-  if (cpio_find_trailer(rd, rsize, NULL, NULL, &has_ab) != 0) {
+  if (cpio_find_trailer(rd, rsize, NULL, NULL, &has_ab, NULL) != 0) {
     snprintf(r.error, sizeof(r.error), "Initramfs is not a valid uncompressed newc cpio with TRAILER!!!");
     return r;
   }
@@ -419,7 +427,7 @@ static int build_winaux_from_aux_img(const uint8_t *aux_buf, size_t aux_len,
     free(kraw);
     const uint8_t *rd = aux_buf + r.initrd_off;
     uint8_t *replacement = NULL;
-    int mode = seconds == -2 && !r.has_autoboot ? 0 : seconds;
+    int mode = seconds == -2 && !r.has_autoboot ? AUX_DEFAULT_WINDOWS_MENU_SECONDS : seconds;
     if (mode != -2 && aux_control_initrd(rd, rd_len, mode, &replacement, &rd_len)) {
       free(klz4);
       return -1;
@@ -435,7 +443,7 @@ static int build_winaux_from_aux_img(const uint8_t *aux_buf, size_t aux_len,
     out_info->initrd_bytes = aux_le64(*out_buf + 80);
     out_info->pogo_fw_bytes = aux_le64(*out_buf + 96);
     int ab = 0;
-    cpio_find_trailer(*out_buf + aux_le64(*out_buf + 72), (size_t)out_info->initrd_bytes, NULL, NULL, &ab);
+    cpio_find_trailer(*out_buf + aux_le64(*out_buf + 72), (size_t)out_info->initrd_bytes, NULL, NULL, &ab, NULL);
     out_info->has_autoboot = ab;
   }
   return 0;

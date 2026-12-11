@@ -127,7 +127,6 @@ arg5=${6:-}
 arg6=${7:-}
 
 mkdir -p "$ENTRIES_DIR" /sdcard/Download/PianoMultiBoot 2>/dev/null || true
-piano_ensure_entries_conf "$STATE_DIR" "$payload"
 
 json_field_str() {
   printf '%s' "$1" | sed -n "s/.*\"$2\":\"\([^\"]*\)\".*/\1/p" | head -n 1
@@ -252,6 +251,47 @@ run_repack_status() {
   "$repack" status --device "$1" --payload-dir "$payload" --entries-file "$ENTRIES_CONF" 2>/dev/null || true
 }
 
+# Called under entries.lock. Publish the new manifest only after all files
+# round-trip through the same parser used for the next BOOT rebuild.
+reconcile_entry_cache() (
+  umask 077
+  cache_dir=$(mktemp -d "$ENTRIES_DIR/boot-cache.XXXXXX") || exit 1
+  published=false
+  trap 'if [ "$published" = false ]; then
+    rm -f "$cache_dir"/*.uefi "$cache_dir/entries.conf"
+    rmdir "$cache_dir" 2>/dev/null || true
+  fi' EXIT
+  "$repack" export-entries --device "$bootdev" --output "$cache_dir" >/dev/null || exit 1
+  checked=$("$repack" status --device "$bootdev" --payload-dir "$payload" \
+    --entries-file "$cache_dir/entries.conf") || exit 1
+  [ "$(json_field_bool "$checked" same_entries)" = true ] || exit 1
+  cp -p "$ENTRIES_CONF" "$STATE_DIR/entries.conf.previous" || exit 1
+  mv -f "$cache_dir/entries.conf" "$ENTRIES_CONF" || exit 1
+  published=true
+  printf '%s\n' "$checked"
+)
+
+inspect_active_entries() {
+  cache_read_failed=false
+  active=$("$repack" status --device "$bootdev" --payload-dir "$payload" \
+    --entries-file "$ENTRIES_CONF" 2>/dev/null) || {
+    cache_read_failed=true
+    active=$("$repack" status --device "$bootdev" --payload-dir "$payload" \
+      --entries-file /dev/null 2>/dev/null) || return 1
+  }
+  if [ "$(json_field_bool "$active" wrapped)" = true ] &&
+     { [ "$cache_read_failed" = true ] || [ "$(json_field_bool "$active" same_entries)" != true ]; }; then
+    if updated=$(reconcile_entry_cache 2>/dev/null); then
+      active=$updated
+    else
+      active=$(printf '%s' "$active" | sed 's/"same_entries":true/"same_entries":false/; s/"same_core":true/"same_core":false/')
+    fi
+  elif [ "$cache_read_failed" = true ]; then
+    return 1
+  fi
+  printf '%s\n' "$active"
+}
+
 piano_fast_status() {
   mod_ver=$(sed -n 's/^version=//p' "$MODPATH/module.prop" | head -n 1)
   [ -n "$mod_ver" ] || mod_ver="unknown"
@@ -306,12 +346,18 @@ piano_quick_status() {
   piano_is_unlocked && unlocked=true
 
   # 1. Inspect active slot
-  full=$(run_repack_status "$bootdev")
+  full=$(inspect_active_entries) || {
+    echo "无法读取当前 BOOT 或校验模块引导组件。" >&2
+    return 1
+  }
   wrapped=$(json_field_bool "$full" wrapped)
   foreign=$(json_field_bool "$full" foreign_wrapper)
   foreign_restorable=$(json_field_bool "$full" foreign_restorable)
   legacy_fmt=$(json_field_str "$full" legacy_format)
   same_core=$(json_field_bool "$full" same_core)
+  same_entries=$(json_field_bool "$full" same_entries)
+  same_selector=$(json_field_bool "$full" same_selector)
+  same_pogo=$(json_field_bool "$full" same_pogo)
   kmatch=$(json_field_bool "$full" kernel_matches_running)
   boot_rel=$(json_field_str "$full" boot_kernel_release)
   run_rel=$(json_field_str "$full" running_kernel_release)
@@ -410,10 +456,10 @@ piano_quick_status() {
   cfg_json=$(emit_config_entries_json)
   builtins_json=$(emit_available_builtins_json)
 
-  printf '{"operation":"quick-status","format":"PIANO-MULTIv2","wrapped":%s,"foreign_wrapper":%s,"foreign_restorable":%s,"legacy_format":"%s","entry_count":%s,"max_entries":6,"hidden_mask":%s,"same_core":%s,"kernel_matches_running":%s,"needs_ota_update":%s,"ota_signal":"%s","ota_state":"%s","ota_target_slot":"%s","boot_used_bytes":%s,"boot_free_bytes":%s,"boot_max_bytes":%s,"boot_kernel_release":"%s","running_kernel_release":"%s","slot":"%s","other_slot":"%s","other_present":%s,"other_valid":%s,"other_wrapped":%s,"other_same_core":%s,"other_kernel_release":"%s","other_stock_sha256":"%s","can_patch_inactive":%s,"target":%s,"target_name":"%s","sequence":%s,"generation":"%s","unlocked":%s,"module_version":"%s","entries":%s,"config_entries":%s,"available_builtins":%s}\n' \
+  printf '{"operation":"quick-status","format":"PIANO-MULTIv2","wrapped":%s,"foreign_wrapper":%s,"foreign_restorable":%s,"legacy_format":"%s","entry_count":%s,"max_entries":6,"hidden_mask":%s,"same_core":%s,"same_entries":%s,"same_selector":%s,"same_pogo":%s,"kernel_matches_running":%s,"needs_ota_update":%s,"ota_signal":"%s","ota_state":"%s","ota_target_slot":"%s","boot_used_bytes":%s,"boot_free_bytes":%s,"boot_max_bytes":%s,"boot_kernel_release":"%s","running_kernel_release":"%s","slot":"%s","other_slot":"%s","other_present":%s,"other_valid":%s,"other_wrapped":%s,"other_same_core":%s,"other_kernel_release":"%s","other_stock_sha256":"%s","can_patch_inactive":%s,"target":%s,"target_name":"%s","sequence":%s,"generation":"%s","unlocked":%s,"module_version":"%s","entries":%s,"config_entries":%s,"available_builtins":%s}\n' \
     "$wrapped" "$foreign" "$foreign_restorable" "$(json_escape "$legacy_fmt")" \
     "${entry_count:-0}" "${hidden_mask:-0}" \
-    "$same_core" "$kmatch" "$needs_ota" \
+    "$same_core" "$same_entries" "$same_selector" "$same_pogo" "$kmatch" "$needs_ota" \
     "$ota_signal" "$ota_state" "$ota_target_slot" \
     "${boot_used:-0}" "${boot_free:-0}" "${boot_max:-100663296}" \
     "$(json_escape "$boot_rel")" "$(json_escape "$run_rel")" \
@@ -567,7 +613,7 @@ emit_boot_op_result() {
 }
 
 do_add_entry() {
-  src="$1"; opt_name="${2:-}"; opt_icon="${3:-}"; opt_accent="${4:-}"; opt_dw="${5:-1}"; opt_sec="${6:-0}"
+  src="$1"; opt_name="${2:-}"; opt_icon="${3:-}"; opt_accent="${4:-}"; opt_dw="${5:-1}"; opt_sec="${6:-3}"
   cur_n=$(count_config_entries)
   [ "$cur_n" -lt 5 ] || { op_log -1 "已达上限 6 个条目"; echo "最多支持 6 个系统条目（Android + 5 个 UEFI/OS），请先移除一个条目。" >&2; exit 2; }
 
@@ -666,7 +712,7 @@ do_add_entry() {
 }
 
 do_upgrade_entry() {
-  idx="$1"; fp="$2"; opt_dw="${3:-1}"; opt_sec="${4:-0}"
+  idx="$1"; fp="$2"; opt_dw="${3:-1}"; opt_sec="${4:-3}"
   is_live=false
   boot_is_wrapped && is_live=true
   if [ "$is_live" = "true" ]; then
@@ -909,6 +955,25 @@ current_active_target_arg() {
   printf 'menu'
 }
 
+main() {
+flock -x 9
+piano_ensure_entries_conf "$STATE_DIR" "$payload"
+
+# Refresh again before any operation that consumes the installed entry list.
+case "$operation" in
+  add-entry|upgrade-entry|reset-entry|remove-entry|reinstall|install-inactive)
+    active_status=$(inspect_active_entries) || {
+      echo "无法校验当前 BOOT 或模块引导组件。" >&2
+      exit 1
+    }
+    if [ "$(json_field_bool "$active_status" wrapped)" = true ] &&
+       [ "$(json_field_bool "$active_status" same_entries)" != true ]; then
+      echo "无法从当前 BOOT 更新条目缓存，已取消写入。" >&2
+      exit 1
+    fi
+    ;;
+esac
+
 case "$operation" in
   fast-status)
     piano_fast_status
@@ -1040,3 +1105,5 @@ case "$operation" in
     exit 2
     ;;
 esac
+}
+main 9>"$STATE_DIR/entries.lock"

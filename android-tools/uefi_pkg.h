@@ -277,6 +277,7 @@ struct uefi_inspect_result {
   int has_fvh;
   int has_fdt;
   int has_autoboot;
+  int current_autoboot_script;
   int windows_menu_seconds;
   int dtb_matches_piano;
   char dtb_model[96];
@@ -314,7 +315,7 @@ static struct uefi_inspect_result inspect_uefi_buffer(const uint8_t *buf, size_t
     struct uefi_pkg_header h;
     if (parse_uefi_pkg(buf, len, &h, r.error, sizeof(r.error)) == 0) {
       if (h.kind == PIANO_ENTRY_KIND_AUXOS) {
-        cpio_find_trailer(buf + h.p[5], (size_t)h.p[6], NULL, NULL, &r.has_autoboot);
+        cpio_find_trailer(buf + h.p[5], (size_t)h.p[6], NULL, NULL, &r.has_autoboot, &r.current_autoboot_script);
         r.windows_menu_seconds = aux_menu_seconds(buf + h.p[5], (size_t)h.p[6]);
       }
       r.valid = 1;

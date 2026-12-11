@@ -114,6 +114,8 @@ ICON_ACCENTS = {
     ICON_UEFI: 0xA855F7,
 }
 
+DEFAULT_WINDOWS_MENU_SECONDS = 3
+
 AUTOBOOT_UNIT_YAML = b"""name: autoboot-windows
 type: service
 timeout: infinity
@@ -740,7 +742,7 @@ def rewrite_aux_autoboot(initrd: bytes, seconds: int) -> bytes:
 def ensure_direct_windows_initrd(initrd: bytes) -> bytes:
     if AUX_AUTOBOOT_UNIT_PATH.encode() in initrd:
         return initrd
-    return rewrite_aux_autoboot(initrd, 0)
+    return rewrite_aux_autoboot(initrd, DEFAULT_WINDOWS_MENU_SECONDS)
 
 
 def effective_windows_menu(direct: Optional[bool], seconds: Optional[int]) -> Optional[int]:
@@ -748,7 +750,9 @@ def effective_windows_menu(direct: Optional[bool], seconds: Optional[int]) -> Op
         raise OfflineToolError("Windows menu time must be between 0 and 60 seconds.")
     if direct is False:
         return -1
-    return (seconds or 0) if direct or seconds is not None else None
+    if seconds is not None:
+        return seconds
+    return DEFAULT_WINDOWS_MENU_SECONDS if direct else None
 
 
 def pack_aux_components(k_lz4: bytes, k_raw_size: int, dtb: bytes, initrd: bytes, pogo: bytes,

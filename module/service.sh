@@ -1,6 +1,5 @@
 #!/system/bin/sh
-# Post-boot read-only OTA auto-detector for Piano MultiBoot.
-# Never modifies BOOT silently; records status & notifies user if OTA action is needed.
+# Post-boot entry cache refresh and OTA detection. This never writes BOOT.
 MODPATH=${0%/*}
 STATE_DIR=/data/adb/piano-multiboot
 

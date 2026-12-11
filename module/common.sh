@@ -115,5 +115,9 @@ piano_ensure_entries_conf() {
   if [ "$_kept" -eq 0 ] && [ "$_seed_mode" = "default" ] && [ -f "$_pay_dir/default_entries.conf" ]; then
     cp -f "$_pay_dir/default_entries.conf" "$_tmp"
   fi
-  mv -f "$_tmp" "$_conf"
+  if cmp -s "$_tmp" "$_conf"; then
+    rm -f "$_tmp"
+  else
+    mv -f "$_tmp" "$_conf"
+  fi
 }

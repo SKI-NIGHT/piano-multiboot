@@ -58,6 +58,12 @@ if printf '%s' "$status_json" | grep -q '"same_core":true'; then
   return 0
 fi
 
+if printf '%s' "$status_json" | grep -q '"wrapped":true' &&
+   ! printf '%s' "$status_json" | grep -q '"same_entries":true'; then
+  ui_print "模块已安装。打开 WebUI 后会从当前 BOOT 自动刷新条目缓存。"
+  return 0
+fi
+
 if piano_choose_boot_install; then
   piano_check_unlocked || abort "Bootloader 校验未通过，尚未写入 BOOT。"
   piano_ensure_entries_conf "$STATE_DIR" "$MODPATH/payload" default

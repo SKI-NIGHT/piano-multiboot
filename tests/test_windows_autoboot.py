@@ -162,6 +162,8 @@ def test_import(root, native):
                         (root / "modern.uefi").write_bytes(payload)
                         (root / "legacy.bin").write_bytes(make_legacy(payload))
                     info = pm.inspect_uefi_bytes(payload)
+                    if mode is None and source == raw_source and not custom:
+                        assert info["has_autoboot"] and info["windows_menu_seconds"] == 3
                     if mode is not None:
                         assert info["has_autoboot"] == (mode >= 0)
                         assert info["windows_menu_seconds"] == (mode if mode >= 0 else None)
@@ -180,6 +182,17 @@ def test_existing_boot(root, native, stock, payload_dir, other_entry):
     original = wrapped.read_bytes()
     stock_bytes, original_meta, first_core, _ = pm.restore_multiv2_boot(original)
     before = pm.inspect_boot_image(original)
+    export_dir = root / "exported"
+    export_dir.mkdir()
+    subprocess.run([native, "export-entries", "--device", str(wrapped),
+                    "--output", str(export_dir)], check=True, stdout=subprocess.DEVNULL)
+    assert wrapped.read_bytes() == original
+    status_args = [native, "status", "--device", str(wrapped), "--payload-dir", payload_dir]
+    missing = json.loads(subprocess.check_output(status_args + ["--entries-file", os.devnull]))
+    restored_cache = json.loads(subprocess.check_output(
+        status_args + ["--entries-file", str(export_dir / "entries.conf")]))
+    assert missing["same_selector"] and missing["same_pogo"] and not missing["same_entries"]
+    assert restored_cache["same_entries"] and restored_cache["same_core"]
     for enabled, seconds in ((1, 3), (1, 0), (0, 0)):
         flags = ["--direct-windows", str(enabled), "--windows-menu-seconds", str(seconds)]
         for out in (new_c, new_py):
