@@ -51,6 +51,12 @@ jobs:
       - name: Build redistributable SunUEFI BootShim
         run: bash tools/build_bootshim.sh
 
+      - name: Prepare pinned WN8030 firmware from SunUEFI
+        run: |
+          python3 tools/prepare_pogo.py --download -o build/pogo_fw.lz4
+          gcc -O2 -Wall -Wextra -Werror -Iselector tests/test_pogo_firmware_host.c selector/AuxLz4.c -o build/test_pogo_firmware_host
+          ./build/test_pogo_firmware_host build/pogo_fw.lz4
+
       - name: Build static ARM64 & host x86_64 C CLI tools
         run: |
           bash tools/build_android_tools.sh
@@ -113,17 +119,22 @@ jobs:
 
           python3 tools/build_module_zip.py --profile lite
           python3 - << 'PY'
-          import glob, zipfile
+          import glob, hashlib, json, zipfile
           with zipfile.ZipFile(glob.glob("build/Piano-MultiBoot-Lite-*.zip")[0]) as z:
               assert "payload/bootshim.bin" in z.namelist()
-              assert not any(n.endswith((".uefi", "pogo_fw.lz4", "MCU_Upgrade.bin")) for n in z.namelist())
+              fw = z.read("payload/pogo_fw.lz4")
+              policy = json.loads(z.read("payload/policy.json"))
+              assert fw[:4] == b"\x04\x22\x4d\x18"
+              assert len(fw) == policy["pogo_fw_bytes"]
+              assert hashlib.sha256(fw).hexdigest() == policy["pogo_fw_sha256"]
+              assert not any(n.endswith((".uefi", "MCU_Upgrade.bin")) for n in z.namelist())
           PY
 
           DIST="build/release-dist"
           rm -rf "$DIST"
           mkdir -p "$DIST"
 
-          # 1. Pure open-source Lite Magisk / KernelSU / SukiSU module ZIP
+          # 1. Lite module ZIP (includes pinned OEM Pogo firmware; no OS payloads)
           cp -f "build/Piano-MultiBoot-Lite-v${MOD_VER}.zip" "$DIST/Piano-MultiBoot-Lite-v${REL_VER}.zip"
 
           # 2. Standalone ARM64 Android CLI + selector.bin tarball
@@ -139,7 +150,8 @@ jobs:
           rm -rf "$PC_STAGE"
           mkdir -p "$PC_STAGE/payload" "$PC_STAGE/bin-linux-x86_64"
           cp -f tools/piano_multiboot_offline.py tools/prepare_pogo.py README.md README.en.md LICENSE "$PC_STAGE/"
-          cp -f build/profile-lite/payload/selector.bin build/profile-lite/payload/bootshim.bin build/profile-lite/payload/policy.json "$PC_STAGE/payload/"
+          cp -f build/profile-lite/payload/selector.bin build/profile-lite/payload/bootshim.bin build/profile-lite/payload/pogo_fw.lz4 build/profile-lite/payload/policy.json "$PC_STAGE/payload/"
+          cp -f vendor/sunuefi/README.md "$PC_STAGE/THIRD_PARTY.md"
           cp -f build/bin-host/piano-multiboot-repack build/bin-host/piano-multiboot-request "$PC_STAGE/bin-linux-x86_64/"
           (cd "$PC_STAGE" && zip -qr "$GITHUB_WORKSPACE/$DIST/piano-multiboot-offline-pc-v${REL_VER}.zip" .)
 
@@ -179,8 +191,8 @@ jobs:
               section,
               "",
               "### 发布产物说明",
-              f"- **`Piano-MultiBoot-Lite-v{ver}.zip`**：纯开源 Magisk / KernelSU / SukiSU 引导助手模块（由 GitHub Actions 从源码自动编译 `selector.bin` 与静态 ARM64 工具，不含第三方闭源固件载荷；安装后可在 WebUI 自由导入 `.uefi` / AuxiliaryOS `.img` / SunUEFI / UniXNU / 裸 `.fd`）。",
-              f"- **`piano-multiboot-offline-pc-v{ver}.zip`**：PC 端纯 Python 离线管理工具包（含 `piano_multiboot_offline.py`、`selector.bin`、`policy.json` 与 Linux x86_64 C CLI，仅文件输入/输出，零设备读写）。",
+              f"- **`Piano-MultiBoot-Lite-v{ver}.zip`**：Magisk / KernelSU / SukiSU 引导助手模块（含源码构建的 Selector、BootShim、静态 ARM64 工具及从固定 SunUEFI 提交校验转换的 WN8030 原厂 MCU 固件，不含第三方 OS 载荷；安装后可在 WebUI 自由导入 `.uefi` / AuxiliaryOS `.img` / SunUEFI / UniXNU / 裸 `.fd`）。",
+              f"- **`piano-multiboot-offline-pc-v{ver}.zip`**：PC 端纯 Python 离线管理工具包（含 `piano_multiboot_offline.py`、`selector.bin`、`bootshim.bin`、`pogo_fw.lz4`、`policy.json` 与 Linux x86_64 C CLI，仅文件输入/输出，零设备读写）。",
               f"- **`piano-multiboot-cli-arm64-v{ver}.tar.gz`**：Android ARM64 静态二进制（`piano-multiboot-repack` / `piano-multiboot-request`）与 `selector.bin`。",
               "",
               "### SHA-256 校验和",

@@ -1336,6 +1336,27 @@ int main(int argc, char **argv) {
         struct payload_bundle_v2 pb = load_payloads_v2(payload_dir, active_specs, active_spec_count, use_explicit_specs);
         same_sel  = !memcmp(mi.sel_sha, pb.sel_sha, 32);
         same_core = same_sel && !memcmp(mi.bundle_sha, pb.bundle_sha, 32);
+        /* Standalone Pogo firmware is outside BundleSha256 (entry table ABI).
+         * Compare the effective firmware separately so upgrades do not skip it. */
+        const unsigned char *expected_pogo = NULL;
+        size_t expected_pogo_bytes = 0;
+        for (uint32_t i = 0; i < pb.sec_count; ++i) {
+          if (pb.sec[i].hdr.pogo_bytes) {
+            expected_pogo = pb.sec[i].data.data + pb.sec[i].hdr.pogo_rel;
+            expected_pogo_bytes = (size_t)pb.sec[i].hdr.pogo_bytes;
+            break;
+          }
+        }
+        if (!expected_pogo_bytes && pb.fallback_pogo.size >= 64u) {
+          expected_pogo = pb.fallback_pogo.data;
+          expected_pogo_bytes = pb.fallback_pogo.size;
+        }
+        if (mi.meta.PogoFwBytes != expected_pogo_bytes ||
+            (expected_pogo_bytes &&
+             (mi.meta.PogoFwOff > BOOT_BYTES - PAGE ||
+              expected_pogo_bytes > BOOT_BYTES - PAGE - mi.meta.PogoFwOff ||
+              memcmp(img.data + PAGE + mi.meta.PogoFwOff, expected_pogo, expected_pogo_bytes))))
+          same_core = 0;
         free_bundle_v2(&pb);
       }
 

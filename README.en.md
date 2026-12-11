@@ -110,9 +110,9 @@ bash tests/run_tests.sh
 
 Licensed under **[BSD-2-Clause-Patent](LICENSE)**. Please preserve original copyright & SPDX headers and maintain attribution links to [Project SunUEFI](https://github.com/slwyts/Project-SunUEFI) when redistributing or deriving from this work.
 
-## Lite: BootShim and optional keyboard firmware
+## Lite: BootShim and bundled keyboard firmware
 
-Lite and PC bundles include a source-built BSD-2-Clause-Patent SunUEFI BootShim for compatible FDs linked at 0xA7100000 with size 0x300000. Other FDs require a matching shim or a pre-wrapped payload. See [vendor/sunuefi](vendor/sunuefi). No OEM WN8030 firmware is redistributed.
+Lite and PC bundles include a source-built BSD-2-Clause-Patent SunUEFI BootShim for compatible FDs linked at 0xA7100000 with size 0x300000. Other FDs require a matching shim or a pre-wrapped payload. See [vendor/sunuefi](vendor/sunuefi). Lite and PC release bundles include pogo_fw.lz4, converted from the pinned upstream OEM WN8030 binary. No third-party OS payload is included. The OEM firmware is not covered by the BSD source license; redistribution rights have not been independently established. See [third-party notices](vendor/sunuefi/README.md). The following commands are only needed for source builds or manual regeneration.
 
 ```bash
 python3 tools/prepare_pogo.py --download -o pogo_fw.lz4

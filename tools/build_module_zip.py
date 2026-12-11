@@ -30,9 +30,9 @@ TEXT_EXTS = {".sh", ".prop", ".html", ".css", ".js", ".json", ".conf"}
 PROFILE_META = {
     "lite": {
         "zip_prefix": "Piano-MultiBoot-Lite",
-        "name": "Piano 多系统引导助手 (Lite: 纯开源框架 + 自定义 UEFI)",
+        "name": "Piano 多系统引导助手 (Lite: 键盘支持 + 自定义 UEFI)",
         "description": (
-            "Xiaomi Pad 8 Pro (piano) 统一多系统 Pre-UEFI 引导 v2（纯开源精简版，不含第三方系统载荷，"
+            "Xiaomi Pad 8 Pro (piano) 统一多系统 Pre-UEFI 引导 v2（精简版，内置 WN8030 键盘固件，不含第三方系统载荷，"
             "请在 WebUI 中自行导入 .uefi / AuxiliaryOS / SunUEFI / UniXNU / UEFI .fd；支持 1-6 条目、OTA 在线重装、无损还原）。"
         ),
     },
@@ -98,6 +98,12 @@ def stage_lite_payload() -> Path:
     sel_bin = BUILD / "selector.bin"
     sel_json = BUILD / "selector.json"
     shim = BUILD / "bootshim.bin"
+    pogo = BUILD / "pogo_fw.lz4"
+    if not pogo.is_file():
+        raise SystemExit("missing pogo_fw.lz4: run python3 tools/prepare_pogo.py --download -o build/pogo_fw.lz4")
+    pogo_data = pogo.read_bytes()
+    if not 64 <= len(pogo_data) <= 128 * 1024 or pogo_data[:4] != b"\x04\x22\x4d\x18":
+        raise SystemExit("invalid pogo_fw.lz4")
     if not shim.is_file():
         raise SystemExit("missing bootshim.bin: run bash tools/build_bootshim.sh")
     if not sel_bin.is_file() or not sel_json.is_file():
@@ -107,6 +113,7 @@ def stage_lite_payload() -> Path:
     prof_pay.mkdir(parents=True, exist_ok=True)
     (prof_pay / "selector.bin").write_bytes(sel_bin.read_bytes())
     (prof_pay / "bootshim.bin").write_bytes(shim.read_bytes())
+    (prof_pay / "pogo_fw.lz4").write_bytes(pogo_data)
     (prof_pay / "default_entries.conf").write_text(
         "# Piano MultiBoot v2 default entries (Lite: import UEFI payloads in WebUI)\n",
         encoding="utf-8",
@@ -121,6 +128,8 @@ def stage_lite_payload() -> Path:
         "selector_memory_bytes": sel_meta["memory_bytes"],
         "selector_metadata_offset": sel_meta["metadata_offset"],
         "selector_sha256": sel_meta["sha256"],
+        "pogo_fw_bytes": len(pogo_data),
+        "pogo_fw_sha256": hashlib.sha256(pogo_data).hexdigest(),
         "bootshim_bytes": shim.stat().st_size,
         "bootshim_sha256": hashlib.sha256(shim.read_bytes()).hexdigest(),
         "builtins": [],
@@ -153,9 +162,12 @@ def package_profile(profile: str) -> dict:
         add_file(zf, "bin/piano-multiboot-repack", BUILD / "bin-arm64" / "piano-multiboot-repack", compress=True)
         add_file(zf, "bin/piano-multiboot-request", BUILD / "bin-arm64" / "piano-multiboot-request", compress=True)
 
+        if profile == "lite":
+            add_file(zf, "THIRD_PARTY.md", ROOT / "vendor/sunuefi/README.md")
+            add_file(zf, "LICENSE", ROOT / "LICENSE")
         for p in sorted(prof_pay.iterdir()):
-            # Do not leak locally staged firmware or OS payloads into Lite ZIP.
-            if profile == "lite" and p.name not in {"selector.bin", "bootshim.bin", "policy.json", "default_entries.conf"}:
+            # Only the intended firmware and infrastructure, never staged OS payloads.
+            if profile == "lite" and p.name not in {"selector.bin", "bootshim.bin", "pogo_fw.lz4", "policy.json", "default_entries.conf"}:
                 continue
             if not p.is_file():
                 continue

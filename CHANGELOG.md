@@ -7,7 +7,7 @@
 ## Unreleased
 
 - Lite 与 PC 包从固定 SunUEFI BSD 源码构建 BootShim，并校验裸 FD 大小。
-- 新增用户主动下载或导入固定版本 WN8030 固件的本地转换工具；公开包不分发 MCU 固件或第三方 OS 载荷。
+- CI 从固定 SunUEFI 提交下载、校验并转换 WN8030 MCU 固件，Lite 与 PC 包内置 pogo_fw.lz4；不内置第三方 OS 载荷。使用 Selector 自身 LZ4 解码器验证产物，并在 same_core 中检查实际生效的 Pogo 固件，避免升级跳过。
 
 ## v1.1.0 (2026-12-08)
 
