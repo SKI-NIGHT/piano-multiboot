@@ -18,7 +18,7 @@ uint32_t PianoBootRequestCrc32(const void *Record) {
   return ~Crc;
 }
 
-static int Valid(const uint8_t *P, const uint8_t Generation[16],
+static int Valid(const uint8_t *P, const uint8_t Generation[16], unsigned MaxTarget,
                  uint64_t *Sequence, unsigned *Target, uint32_t *HiddenMask) {
   static const uint8_t Magic[16] = "PIANO-NEXTv1\0\0\0";
   unsigned I, Nonzero = 0;
@@ -28,7 +28,7 @@ static int Valid(const uint8_t *P, const uint8_t Generation[16],
   }
   uint32_t Ver = Le32(P + 16);
   if (!Nonzero || (Ver != 1U && Ver != 2U) || Le32(P + 20) != PIANO_BOOT_REQUEST_RECORD_BYTES ||
-      Le32(P + 32) > PIANO_BOOT_REQUEST_MAX || Le32(P + 36) != PianoBootRequestCrc32(P)) return 0;
+      Le32(P + 32) > MaxTarget || Le32(P + 36) != PianoBootRequestCrc32(P)) return 0;
   uint32_t HMask = 0U;
   if (Ver == 1U) {
     for (I = 56; I < 64; ++I) if (P[I]) return 0;
@@ -42,30 +42,39 @@ static int Valid(const uint8_t *P, const uint8_t Generation[16],
   return *Sequence || (*Target == PIANO_BOOT_REQUEST_MENU && HMask == 0U);
 }
 
-void PianoBootRequestRead(const void *Pages, const uint8_t Generation[16],
-                          unsigned *TargetOut, uint32_t *HiddenMaskOut) {
+void PianoBootRequestReadForCount(const void *Pages, const uint8_t Generation[16],
+                                  unsigned EntryCount,
+                                  unsigned *TargetOut, uint32_t *HiddenMaskOut) {
   const uint8_t *P = Pages;
   uint64_t Sequence[2] = {0, 0};
   unsigned Target[2] = {0, 0};
   uint32_t Hidden[2] = {0, 0};
+  unsigned MaxTarget = (EntryCount >= 1U && EntryCount <= PIANO_BOOT_REQUEST_MAX)
+                         ? EntryCount : PIANO_BOOT_REQUEST_MAX;
+  uint32_t ValidMask = (((1U << MaxTarget) - 1U) & ~1U);
   int First, Second;
   if (TargetOut) *TargetOut = PIANO_BOOT_REQUEST_MENU;
   if (HiddenMaskOut) *HiddenMaskOut = 0U;
   if (!P || !Generation) return;
-  First = Valid(P, Generation, &Sequence[0], &Target[0], &Hidden[0]);
-  Second = Valid(P + PIANO_BOOT_REQUEST_PAGE_BYTES, Generation, &Sequence[1], &Target[1], &Hidden[1]);
+  First = Valid(P, Generation, MaxTarget, &Sequence[0], &Target[0], &Hidden[0]);
+  Second = Valid(P + PIANO_BOOT_REQUEST_PAGE_BYTES, Generation, MaxTarget, &Sequence[1], &Target[1], &Hidden[1]);
   unsigned Pick = 0U;
   if (!First && !Second) return;
   if (!First) Pick = 1U;
   else if (!Second) Pick = 0U;
   else if (Sequence[0] == Sequence[1]) {
-    if (Target[0] != Target[1] || Hidden[0] != Hidden[1]) return;
+    if (Target[0] != Target[1] || (Hidden[0] & ValidMask) != (Hidden[1] & ValidMask)) return;
     Pick = 0U;
   } else {
     Pick = (Sequence[1] > Sequence[0]) ? 1U : 0U;
   }
   if (TargetOut) *TargetOut = Target[Pick];
-  if (HiddenMaskOut) *HiddenMaskOut = Hidden[Pick];
+  if (HiddenMaskOut) *HiddenMaskOut = Hidden[Pick] & ValidMask;
+}
+
+void PianoBootRequestRead(const void *Pages, const uint8_t Generation[16],
+                          unsigned *TargetOut, uint32_t *HiddenMaskOut) {
+  PianoBootRequestReadForCount(Pages, Generation, PIANO_BOOT_REQUEST_MAX, TargetOut, HiddenMaskOut);
 }
 
 unsigned PianoBootRequestSelect(const void *Pages, const uint8_t Generation[16]) {

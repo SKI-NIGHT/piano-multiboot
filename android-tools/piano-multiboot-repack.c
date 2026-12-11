@@ -320,12 +320,14 @@ static struct avb_info parse_avb(const unsigned char *data, size_t len) {
   if (len < 64 || memcmp(data + len - 64, "AVBf", 4)) return a;
   const unsigned char *f = data + len - 64;
   uint64_t orig = be64(f + 12), vb_off = be64(f + 20), vb_sz = be64(f + 28);
-  require(orig > 0 && orig <= vb_off && vb_sz >= 256 && vb_off + vb_sz <= len - 64, "invalid AVB footer");
+  require(orig > 0 && orig <= vb_off && vb_sz >= 256 &&
+          vb_off <= len - 64 && vb_sz <= len - 64 - vb_off, "invalid AVB footer");
   const unsigned char *v = data + vb_off;
   require(!memcmp(v, "AVB0", 4), "AVB footer without AVB0");
   uint64_t auth = be64(v + 12), aux = be64(v + 20);
   uint64_t doff = be64(v + 96), dlen = be64(v + 104), rb = be64(v + 112);
-  require(256u + auth + aux <= vb_sz && doff + dlen <= aux, "invalid AVB0 bounds");
+  require(auth <= vb_sz - 256u && aux <= vb_sz - 256u - auth &&
+          doff <= aux && dlen <= aux - doff, "invalid AVB0 bounds");
   a.present = 1; a.original_bytes = orig; a.vbmeta_offset = vb_off; a.vbmeta_bytes = vb_sz;
   a.rollback = rb; a.desc_offset = vb_off + 256u + auth + doff; a.desc_bytes = dlen;
   return a;
@@ -344,7 +346,7 @@ static struct stock_info parse_stock_boot(const unsigned char *data, size_t len)
   uint32_t kbytes = le32(data + 8), rbytes = le32(data + 12), hsz = le32(data + 20), hver = le32(data + 40);
   require((hver == 3u || hver == 4u) && (hsz == 1580u || hsz == 1584u), "unsupported boot header version");
   uint32_t sbytes = (hver == 4u) ? le32(data + 1580) : 0u;
-  require(kbytes >= 64u && PAGE + kbytes <= len, "invalid kernel_bytes");
+  require(kbytes >= 64u && kbytes <= len - PAGE, "invalid kernel_bytes");
   const unsigned char *k = data + PAGE;
   require(!memcmp(k + 56, "ARMd", 4), "kernel missing ARMd magic");
   uint32_t c0 = le32(k), c1 = le32(k + 4);
@@ -364,7 +366,7 @@ static struct stock_info parse_stock_boot(const unsigned char *data, size_t len)
 static int decode_branch_selector(const unsigned char *boot, uint32_t *kbytes_out, uint64_t *sel_out) {
   if (memcmp(boot, "ANDROID!", 8)) return 0;
   uint32_t kbytes = le32(boot + 8);
-  if (kbytes < 2 * PAGE || PAGE + kbytes > BOOT_BYTES) return 0;
+  if (kbytes < 2 * PAGE || kbytes > BOOT_BYTES - PAGE) return 0;
   const unsigned char *k = boot + PAGE;
   if (memcmp(k + 56, "ARMd", 4)) return 0;
   uint32_t b = le32(k + 4);
@@ -451,9 +453,9 @@ static struct blob restore_from_rstr_catalog(const unsigned char *wrapped, const
   struct blob none = { NULL, 0 };
   uint64_t cat_bytes = le64(c + 24), orig_file = le64(c + 32), orig_k = le64(c + 40);
   uint64_t tail_start = le64(c + 56), records = le64(c + 64);
-  if (orig_file != BOOT_BYTES || orig_k < 64u || PAGE + orig_k > BOOT_BYTES ||
+  if (orig_file != BOOT_BYTES || orig_k < 64u || orig_k > kbytes || orig_k > BOOT_BYTES - PAGE ||
       tail_start != PAGE + orig_k || cat_bytes < hdr_sz + PAGE + 64u ||
-      cat_off + cat_bytes > kbytes) {
+      cat_off > kbytes || cat_bytes > kbytes - cat_off) {
     return none;
   }
 
@@ -470,10 +472,10 @@ static struct blob restore_from_rstr_catalog(const unsigned char *wrapped, const
 
   uint64_t pos = hdr_sz + PAGE + 64u;
   for (uint64_t i = 0; i < records; ++i) {
-    if (pos + 16u > cat_bytes) { free(out); return none; }
+    if (cat_bytes - pos < 16u) { free(out); return none; }
     uint64_t roff = le64(c + pos), rlen = le64(c + pos + 8);
     pos += 16u;
-    if (pos + rlen > cat_bytes || roff < tail_start || roff + rlen > BOOT_BYTES) {
+    if (rlen > cat_bytes - pos || roff < tail_start || roff > BOOT_BYTES || rlen > BOOT_BYTES - roff) {
       free(out); return none;
     }
     memcpy(out + roff, c + pos, (size_t)rlen);
@@ -529,7 +531,7 @@ static struct blob try_restore_sunuefi_rstr(const unsigned char *wrapped) {
   struct blob none = { NULL, 0 };
   if (memcmp(wrapped, "ANDROID!", 8)) return none;
   uint32_t kbytes = le32(wrapped + 8);
-  if (kbytes < 2 * PAGE || PAGE + kbytes > BOOT_BYTES) return none;
+  if (kbytes < 2 * PAGE || kbytes > BOOT_BYTES - PAGE) return none;
   const unsigned char *k = wrapped + PAGE;
   for (uint64_t off = PAGE; off + LEGACY_SUN_CAT_HEADER + PAGE + 64u <= kbytes; off += 16u) {
     if (k[off] == 'S' && !memcmp(k + off, sun_rstr_magic, 16) &&
@@ -586,11 +588,27 @@ static struct blob restore_multiv2_boot(const unsigned char *wrapped, struct mul
   uint64_t cat_bytes = le64(c + 24), orig_file = le64(c + 32), orig_k = le64(c + 40);
   uint64_t orig_span = le64(c + 48), tail_start = le64(c + 56);
   uint64_t sel_bytes = le64(c + 72), sel_mem = le64(c + 80), meta_off = le64(c + 88);
-  require(orig_file == BOOT_BYTES && orig_span == m->OriginalImageSize && tail_start == PAGE + orig_k &&
+  require(orig_file == BOOT_BYTES && orig_span == m->OriginalImageSize &&
+          orig_k <= orig_span && orig_span <= sel_off && tail_start == PAGE + orig_k &&
+          m->ContainerBytes == kbytes &&
+          sel_bytes <= sel_mem && sel_mem <= MAX_SELECTOR && sel_mem <= cat_off - sel_off &&
+          meta_off <= sel_bytes && META_SIZE <= sel_bytes - meta_off &&
+          cat_bytes <= kbytes - cat_off &&
+          (const unsigned char *)m == k + sel_off + meta_off, "invalid RSTRv1 v3 bounds");
+  uint64_t floor = align_to(sel_off + sel_mem, PAGE);
+  for (uint32_t i = 1; i < m->EntryCount; ++i) {
+    const PIANO_BOOT_ENTRY *e = &m->Entries[i];
+    require(e->PayloadOff >= floor && e->PayloadOff <= cat_off &&
+            e->PayloadBytes && e->PayloadBytes <= cat_off - e->PayloadOff,
+            "invalid BOOT entry payload bounds");
+  }
+  require((!m->PogoFwOff && !m->PogoFwBytes) ||
+          (m->PogoFwOff >= floor && m->PogoFwOff <= cat_off &&
+           m->PogoFwBytes && m->PogoFwBytes <= cat_off - m->PogoFwOff),
+          "invalid BOOT Pogo firmware bounds");
+  require(
           cat_off == align_to(compute_payload_end_v2(m, sel_off, sel_mem), 16u) &&
-          cat_off + cat_bytes <= kbytes && align_to(cat_off + cat_bytes, PAGE) == kbytes &&
-          sel_bytes <= sel_mem && sel_mem <= MAX_SELECTOR && meta_off + META_SIZE <= sel_bytes &&
-          (const unsigned char *)m == k + sel_off + meta_off, "invalid RSTRv1 v3 dimensions");
+          align_to(cat_off + cat_bytes, PAGE) == kbytes, "invalid RSTRv1 v3 dimensions");
 
   unsigned char *sel_copy = malloc((size_t)sel_bytes);
   require(sel_copy != NULL, "out of memory");
@@ -620,7 +638,7 @@ static struct blob restore_multiv2_boot(const unsigned char *wrapped, struct mul
       }
     }
     uint64_t req_off = align_to(orig_span, PAGE);
-    if (req_off + 2u * PAGE == sel_off && !memcmp(k + req_off, request_magic, 16)) {
+    if (req_off + 2u * PAGE == sel_off) {
       memcpy(mi->req_pages, k + req_off, 2u * PAGE);
       mi->has_req = 1;
     }
@@ -993,7 +1011,7 @@ static struct blob build_multiv2_boot(const unsigned char *stock, const struct p
                                       int have_target, uint32_t target,
                                       int have_hidden, uint32_t hidden_mask,
                                       const unsigned char *saved_req, int have_saved_req,
-                                      const uint8_t saved_gen[16],
+                                      const PIANO_MULTI_META *previous,
                                       uint64_t *used_bytes_out,
                                       uint8_t stock_sha_out[32],
                                       struct multiv2_inspect *mi_out) {
@@ -1077,9 +1095,16 @@ static struct blob build_multiv2_boot(const unsigned char *stock, const struct p
   uint32_t init_h = 0u;
   if (have_saved_req) {
     uint32_t prev_t = 0, prev_h = 0;
-    PianoBootRequestRead(saved_req, saved_gen, &prev_t, &prev_h);
-    if (prev_t <= entry_count) init_t = prev_t;
-    init_h = prev_h & valid_hmask;
+    PianoBootRequestReadForCount(saved_req, previous->BundleSha256, previous->EntryCount, &prev_t, &prev_h);
+    if (prev_t == 1u) init_t = 1u;
+    for (uint32_t old_id = 1; old_id < previous->EntryCount; ++old_id) {
+      for (uint32_t new_id = 1; new_id < entry_count; ++new_id) {
+        if (strncasecmp(previous->Entries[old_id].Name, pb->sec[new_id - 1].name, 16)) continue;
+        if (prev_t == old_id + 1u) init_t = new_id + 1u;
+        if (prev_h & (1u << old_id)) init_h |= 1u << new_id;
+        break;
+      }
+    }
   }
   if (have_target) {
     require(target <= entry_count, "requested --target out of range");
@@ -1498,7 +1523,7 @@ int main(int argc, char **argv) {
       free(stock.data);
 
       uint32_t req_t = 0, hidden_mask = 0;
-      if (mi.has_req) PianoBootRequestRead(mi.req_pages, mi.bundle_sha, &req_t, &hidden_mask);
+      if (mi.has_req) PianoBootRequestReadForCount(mi.req_pages, mi.bundle_sha, mi.meta.EntryCount, &req_t, &hidden_mask);
       hidden_mask &= ((1u << mi.meta.EntryCount) - 1u) & ~1u;
 
       int same_sel = 0, same_pogo = 0, same_entries = 0;
@@ -1621,8 +1646,7 @@ int main(int argc, char **argv) {
     require(cur.size == BOOT_BYTES, "BOOT image must be 96 MiB");
     struct blob stock;
     unsigned char saved_req[2 * PAGE];
-    uint8_t saved_gen[16];
-    memset(saved_gen, 0, sizeof(saved_gen));
+    PIANO_MULTI_META previous;
     int has_saved_req = 0;
     uint64_t sel_off = 0; const PIANO_MULTI_META *m2 = NULL; const unsigned char *m1 = NULL;
     const char *migrated_from = "stock";
@@ -1635,7 +1659,7 @@ int main(int argc, char **argv) {
       stock = restore_multiv2_boot(cur.data, &mi);
       if (mi.has_req) {
         memcpy(saved_req, mi.req_pages, 2 * PAGE);
-        memcpy(saved_gen, mi.bundle_sha, 16);
+        previous = mi.meta;
         has_saved_req = 1;
       }
       if (edit_windows) {
@@ -1707,7 +1731,7 @@ int main(int argc, char **argv) {
     struct multiv2_inspect out_mi;
     struct blob packed = build_multiv2_boot(stock.data, &pb, have_target, target,
                                             have_hidden, opt_hidden_mask,
-                                            saved_req, has_saved_req, saved_gen,
+                                            saved_req, has_saved_req, &previous,
                                             &used_bytes, stock_sha, &out_mi);
     if (edit_windows && entry_output) {
       const struct blob *entry = &pb.sec[entry_id - 1].data;
@@ -1728,7 +1752,7 @@ int main(int argc, char **argv) {
     json_escape(boot_rel, boot_rel_esc, sizeof(boot_rel_esc));
 
     uint32_t final_t = 0, final_h = 0;
-    PianoBootRequestRead(out_mi.req_pages, pb.bundle_sha, &final_t, &final_h);
+    PianoBootRequestReadForCount(out_mi.req_pages, pb.bundle_sha, out_mi.meta.EntryCount, &final_t, &final_h);
     target_to_lower_name_v2(final_t, &out_mi.meta, tname);
     uint64_t free_bytes = (used_bytes < BOOT_BYTES) ? (BOOT_BYTES - used_bytes) : 0u;
 

@@ -174,13 +174,14 @@ def test_import(root, native):
 
 def test_existing_boot(root, native, stock, payload_dir, other_entry):
     py = [sys.executable, str(Path(pm.__file__))]
+    other_entry = str(Path(other_entry).resolve())
     wrapped, new_c, new_py = (root / n for n in ("wrapped.img", "native.img", "offline.img"))
     aux = root / "modern.uefi"
     subprocess.run(py + ["install", "-i", stock, "-o", str(wrapped), "--payload-dir", payload_dir,
                          "--entry", other_entry, "--entry", str(aux), "--target", "entry:2",
                          "--hide", "1"], check=True, stdout=subprocess.DEVNULL)
     original = wrapped.read_bytes()
-    stock_bytes, original_meta, first_core, _ = pm.restore_multiv2_boot(original)
+    stock_bytes, original_meta, first_core, request_offset = pm.restore_multiv2_boot(original)
     before = pm.inspect_boot_image(original)
     export_dir = root / "exported"
     export_dir.mkdir()
@@ -193,6 +194,48 @@ def test_existing_boot(root, native, stock, payload_dir, other_entry):
         status_args + ["--entries-file", str(export_dir / "entries.conf")]))
     assert missing["same_selector"] and missing["same_pogo"] and not missing["same_entries"]
     assert restored_cache["same_entries"] and restored_cache["same_core"]
+    # The valid second page must survive either damage or an obsolete target on page 0.
+    generation = original_meta.bundle_sha256[:16]
+    with wrapped.open("r+b") as image:
+        for first in (bytes(pm.PAGE), pm.make_request_page_v2(generation, 2, 4, 0)):
+            image.seek(request_offset)
+            image.write(first)
+            image.flush()
+            native_state = json.loads(subprocess.check_output(status_args))
+            request = Path(native).with_name("piano-multiboot-request")
+            cli_state = json.loads(subprocess.check_output([str(request), "status", "--device", str(wrapped)]))
+            offline_state = pm.inspect_boot_image(wrapped.read_bytes())
+            for state in (native_state, cli_state, offline_state):
+                for key in ("target", "hidden_mask"):
+                    assert state[key] == before[key], (key, state[key], before[key])
+    # Leave page 0 invalid while exercising C and Python repacking.
+    # Install the same payloads in a new order, then remove either entry.
+    for entries, target, hidden in (
+        ([aux, other_entry], 2, 4),
+        ([aux], 2, 0),
+        ([other_entry], 0, 2),
+    ):
+        for out in (new_c, new_py):
+            out.unlink(missing_ok=True)
+        entry_args = [arg for entry in entries for arg in ("--entry", str(entry))]
+        subprocess.run([native, "install", "--device", str(wrapped), "--output", str(new_c),
+                        "--payload-dir", payload_dir] + entry_args, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(py + ["install", "-i", str(wrapped), "-o", str(new_py),
+                             "--payload-dir", payload_dir] + entry_args, check=True, stdout=subprocess.DEVNULL)
+        assert new_c.read_bytes() == new_py.read_bytes()
+        migrated = pm.inspect_boot_image(new_c.read_bytes())
+        assert (migrated["target"], migrated["hidden_mask"]) == (target, hidden)
+
+    # The inactive slot is normally a stock BOOT. Exercise the flags used to copy its policy.
+    new_c.unlink()
+    subprocess.run([native, "install", "--device", stock, "--output", str(new_c),
+                    "--payload-dir", payload_dir, "--entries-file", str(export_dir / "entries.conf"),
+                    "--target", f"entry:{before['target'] - 1}", "--hidden-mask", str(before["hidden_mask"])],
+                   check=True, stdout=subprocess.DEVNULL)
+    inactive = pm.inspect_boot_image(new_c.read_bytes())
+    for key in ("target", "hidden_mask", "entries", "stock_sha256"):
+        assert inactive[key] == before[key]
+
     for enabled, seconds in ((1, 3), (1, 0), (0, 0)):
         flags = ["--direct-windows", str(enabled), "--windows-menu-seconds", str(seconds)]
         for out in (new_c, new_py):

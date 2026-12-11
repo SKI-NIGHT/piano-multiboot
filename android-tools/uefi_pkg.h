@@ -169,6 +169,14 @@ struct uefi_pkg_header {
   uint8_t  file_sha[32];
 };
 
+static int up_payload_range(uint64_t off, uint64_t bytes, uint64_t end, uint64_t alignment) {
+  return off >= UEFI_PAGE && !(off & (alignment - 1u)) && off <= end && bytes <= end - off;
+}
+
+static int up_ranges_overlap(uint64_t a, uint64_t n, uint64_t b, uint64_t m) {
+  return a <= b ? n > b - a : m > a - b;
+}
+
 static int parse_uefi_pkg(const uint8_t *buf, size_t len, struct uefi_pkg_header *out, char *err, size_t err_cap) {
   if (!buf || len < UEFI_PAGE + 64u || (len & (UEFI_PAGE - 1u))) {
     if (err) snprintf(err, err_cap, "PIANO-UEFIv1 size invalid");
@@ -197,24 +205,36 @@ static int parse_uefi_pkg(const uint8_t *buf, size_t len, struct uefi_pkg_header
   h.pogo_bytes = up_le64(buf + 128);
   memcpy(h.payload_sha, buf + 136, 32);
 
+  uint64_t first_bytes = h.p[1];
   if (h.kind == PIANO_ENTRY_KIND_UEFI_SUNUEFI) {
-    if (h.p[0] < UEFI_PAGE || h.p[1] < 64u || h.p[2] < 0x10000u ||
-        h.p[0] + h.p[1] + h.p[2] > len ||
-        h.p[3] < UEFI_PAGE || h.p[4] < 64u || h.p[3] + h.p[4] > len ||
+    if (h.p[1] < 64u || h.p[2] < 0x10000u ||
+        !up_payload_range(h.p[0], h.p[1], len, 4u) ||
+        h.p[2] > len - h.p[0] - h.p[1] ||
+        h.p[4] < 64u || !up_payload_range(h.p[3], h.p[4], len, UEFI_PAGE) ||
+        up_ranges_overlap(h.p[0], h.p[1] + h.p[2], h.p[3], h.p[4]) ||
+        h.p[5] || h.p[6] ||
         !sb_verify_sunuefi_app(buf + h.p[3], (size_t)h.p[4])) {
       if (err) snprintf(err, err_cap, "PIANO-UEFIv1 SunUEFI extents or APPv1 invalid");
       return -1;
     }
+    first_bytes += h.p[2];
   } else if (h.kind == PIANO_ENTRY_KIND_UEFI_RAW) {
-    if (h.p[0] < UEFI_PAGE || h.p[1] < 0x10000u || h.p[0] + h.p[1] > len) {
+    if (h.p[1] < 0x10000u || h.p[1] > 0x02000000u ||
+        !up_payload_range(h.p[0], h.p[1], len, UEFI_PAGE) ||
+        h.p[2] || h.p[3] || h.p[4] || h.p[5] || h.p[6]) {
       if (err) snprintf(err, err_cap, "PIANO-UEFIv1 UEFI_RAW extents invalid");
       return -1;
     }
   } else if (h.kind == PIANO_ENTRY_KIND_AUXOS) {
-    if (h.p[0] < UEFI_PAGE || h.p[1] < 64u || h.p[2] < 0x100000u ||
-        h.p[0] + h.p[1] > len ||
-        h.p[3] < UEFI_PAGE || h.p[4] < 64u || h.p[3] + h.p[4] > len ||
-        h.p[5] < UEFI_PAGE || h.p[6] < 64u || h.p[5] + h.p[6] > len) {
+    if (h.p[1] < 64u || h.p[2] < 0x100000u || h.p[2] > 0x03000000u ||
+        !up_payload_range(h.p[0], h.p[1], len, UEFI_PAGE) ||
+        h.p[4] < 64u || h.p[4] > PIANO_AUX_DTB_CAPACITY ||
+        !up_payload_range(h.p[3], h.p[4], len, UEFI_PAGE) ||
+        h.p[6] < 64u || h.p[6] > 0x00100000u ||
+        !up_payload_range(h.p[5], h.p[6], len, UEFI_PAGE) ||
+        up_ranges_overlap(h.p[0], h.p[1], h.p[3], h.p[4]) ||
+        up_ranges_overlap(h.p[0], h.p[1], h.p[5], h.p[6]) ||
+        up_ranges_overlap(h.p[3], h.p[4], h.p[5], h.p[6])) {
       if (err) snprintf(err, err_cap, "PIANO-UEFIv1 AUXOS extents invalid");
       return -1;
     }
@@ -223,7 +243,14 @@ static int parse_uefi_pkg(const uint8_t *buf, size_t len, struct uefi_pkg_header
     return -1;
   }
 
-  if (h.pogo_bytes && (h.pogo_rel < UEFI_PAGE || h.pogo_rel + h.pogo_bytes > len)) {
+  if ((!h.pogo_bytes && h.pogo_rel) ||
+      (h.pogo_bytes &&
+       (h.pogo_bytes < 64u || h.pogo_bytes > 0x20000u ||
+        !up_payload_range(h.pogo_rel, h.pogo_bytes, len, UEFI_PAGE) ||
+        up_ranges_overlap(h.pogo_rel, h.pogo_bytes, h.p[0], first_bytes) ||
+        (h.p[4] && up_ranges_overlap(h.pogo_rel, h.pogo_bytes, h.p[3], h.p[4])) ||
+        (h.p[6] && up_ranges_overlap(h.pogo_rel, h.pogo_bytes, h.p[5], h.p[6])) ||
+        up_le32(buf + h.pogo_rel) != 0x184D2204u))) {
     if (err) snprintf(err, err_cap, "PIANO-UEFIv1 pogo firmware bounds invalid");
     return -1;
   }

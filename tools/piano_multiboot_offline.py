@@ -374,13 +374,13 @@ def request_crc32(record: bytes | bytearray) -> int:
     return zlib.crc32(buf) & 0xFFFFFFFF
 
 
-def _parse_one_request_page(page: bytes, generation: bytes) -> Optional[Tuple[int, int, int]]:
+def _parse_one_request_page(page: bytes, generation: bytes, entry_count: int) -> Optional[Tuple[int, int, int]]:
     if len(page) < 64 or not any(generation):
         return None
     if page[0:16] != REQUEST_MAGIC or page[40:56] != generation:
         return None
     ver, rec_sz, seq, target, stored_crc = struct.unpack_from("<IIQII", page, 16)
-    if ver not in (1, 2) or rec_sz != 64 or target > MAX_ENTRIES:
+    if ver not in (1, 2) or rec_sz != 64 or target > entry_count:
         return None
     if stored_crc != request_crc32(page):
         return None
@@ -395,13 +395,15 @@ def _parse_one_request_page(page: bytes, generation: bytes) -> Optional[Tuple[in
         hmask &= ~1
     if seq == 0 and (target != 0 or hmask != 0):
         return None
-    return (seq, target, hmask)
+    return (seq, target, hmask & ((1 << entry_count) - 1))
 
 
-def read_request_pages(pages: bytes, generation: bytes) -> Tuple[int, int, int, int]:
+def read_request_pages(pages: bytes, generation: bytes, entry_count: int = MAX_ENTRIES) -> Tuple[int, int, int, int]:
     """Returns (sequence, target, hidden_mask, active_page_index)."""
-    p0 = _parse_one_request_page(pages[0:PAGE], generation)
-    p1 = _parse_one_request_page(pages[PAGE : 2 * PAGE], generation)
+    if not 1 <= entry_count <= MAX_ENTRIES:
+        return (0, 0, 0, -1)
+    p0 = _parse_one_request_page(pages[0:PAGE], generation, entry_count)
+    p1 = _parse_one_request_page(pages[PAGE : 2 * PAGE], generation, entry_count)
     if p0 is None and p1 is None:
         return (0, 0, 0, -1)
     if p0 is None:
@@ -598,25 +600,40 @@ def parse_uefi_pkg(buf: bytes) -> UefiPkgHeader:
     pogo_rel, pogo_bytes = struct.unpack_from("<QQ", buf, 120)
     payload_sha = bytes(buf[136:168])
 
+    def valid_range(offset: int, size: int, alignment: int = PAGE) -> bool:
+        return PAGE <= offset <= len(buf) and offset % alignment == 0 and size <= len(buf) - offset
+
+    def overlap(a: int, n: int, b: int, m: int) -> bool:
+        return n > 0 and m > 0 and a < b + m and b < a + n
+
+    first_bytes = p[1]
     if kind == KIND_UEFI_SUNUEFI:
-        if (p[0] < PAGE or p[1] < 64 or p[2] < 0x10000 or p[0] + p[1] + p[2] > len(buf) or
-                p[3] < PAGE or p[4] < 64 or p[3] + p[4] > len(buf) or
+        first_bytes += p[2]
+        if (p[1] < 64 or p[2] < 0x10000 or not valid_range(p[0], first_bytes, 4) or
+                p[4] < 64 or not valid_range(p[3], p[4]) or
+                overlap(p[0], first_bytes, p[3], p[4]) or any(p[5:]) or
                 not verify_sunuefi_app(buf[p[3] : p[3] + p[4]])):
             raise OfflineToolError("PIANO-UEFIv1 SunUEFI extents or APPv1 signature invalid.")
     elif kind == KIND_UEFI_RAW:
-        if p[0] < PAGE or p[1] < 0x10000 or p[0] + p[1] > len(buf):
+        if not 0x10000 <= p[1] <= 0x02000000 or not valid_range(p[0], p[1]) or any(p[2:]):
             raise OfflineToolError("PIANO-UEFIv1 raw UEFI extents invalid.")
     elif kind == KIND_AUXOS:
-        if (p[0] < PAGE or p[1] < 1024 or p[2] < 0x100000 or p[0] + p[1] > len(buf) or
-                p[3] < PAGE or p[4] < 4096 or p[3] + p[4] > len(buf) or
-                p[5] < PAGE or p[6] < 4096 or p[5] + p[6] > len(buf)):
+        if (p[1] < 64 or not 0x100000 <= p[2] <= 0x03000000 or not valid_range(p[0], p[1]) or
+                not 64 <= p[4] <= 0x80000 or not valid_range(p[3], p[4]) or
+                not 64 <= p[6] <= 0x100000 or not valid_range(p[5], p[6]) or
+                overlap(p[0], p[1], p[3], p[4]) or overlap(p[0], p[1], p[5], p[6]) or
+                overlap(p[3], p[4], p[5], p[6])):
             raise OfflineToolError("PIANO-UEFIv1 AuxOS extents invalid.")
     else:
         raise OfflineToolError(f"Unsupported PIANO-UEFIv1 kind={kind}.")
 
-    if pogo_bytes:
-        if pogo_rel < PAGE or pogo_rel + pogo_bytes > len(buf) or buf[pogo_rel : pogo_rel + 4] != b"\x04\x22\x4D\x18":
-            raise OfflineToolError("PIANO-UEFIv1 embedded Pogo LZ4 invalid.")
+    if (not pogo_bytes and pogo_rel) or (pogo_bytes and (
+            not 64 <= pogo_bytes <= 0x20000 or not valid_range(pogo_rel, pogo_bytes) or
+            overlap(pogo_rel, pogo_bytes, p[0], first_bytes) or
+            overlap(pogo_rel, pogo_bytes, p[3], p[4]) or
+            overlap(pogo_rel, pogo_bytes, p[5], p[6]) or
+            buf[pogo_rel : pogo_rel + 4] != b"\x04\x22\x4D\x18")):
+        raise OfflineToolError("PIANO-UEFIv1 embedded Pogo LZ4 invalid.")
 
     if sha256_bytes(buf[PAGE:]) != payload_sha:
         raise OfflineToolError("PIANO-UEFIv1 payload SHA-256 verification failed.")
@@ -1434,12 +1451,20 @@ def restore_multiv2_boot(wrapped: bytes) -> Tuple[bytes, MultiV2Meta, SelectorCo
     c = k[cat_off:]
     cat_bytes, orig_file, orig_k, orig_span, tail_start = struct.unpack_from("<5Q", c, 24)
     sel_bytes, sel_mem, meta_off = struct.unpack_from("<3Q", c, 72)
-    if (orig_file != BOOT_BYTES or orig_span != meta.original_image_size or tail_start != PAGE + orig_k or
+    floor = align_to(sel_off + sel_mem, PAGE)
+    if (orig_file != BOOT_BYTES or orig_span != meta.original_image_size or not 64 <= orig_k <= orig_span <= sel_off or
+            tail_start != PAGE + orig_k or meta.container_bytes != kbytes or floor > cat_off or
             cat_off != align_to(_compute_payload_end_v2(meta, sel_off, sel_mem), 16) or
             cat_off + cat_bytes > kbytes or align_to(cat_off + cat_bytes, PAGE) != kbytes or
             sel_bytes > sel_mem or sel_mem > MAX_SELECTOR or meta_off != meta_rel or
             meta_off + META_SIZE > sel_bytes):
         raise OfflineToolError("Invalid PIANO-RSTRv1 v3 catalog dimensions.")
+    for entry in meta.entries[1:]:
+        if not floor <= entry.payload_off < entry.payload_off + entry.payload_bytes <= cat_off:
+            raise OfflineToolError("Invalid BOOT entry payload bounds.")
+    if (meta.pogo_fw_off or meta.pogo_fw_bytes) and not (
+            floor <= meta.pogo_fw_off < meta.pogo_fw_off + meta.pogo_fw_bytes <= cat_off):
+        raise OfflineToolError("Invalid BOOT Pogo firmware bounds.")
 
     sel_clean = bytearray(k[sel_off : sel_off + sel_bytes])
     sel_clean[meta_off : meta_off + META_SIZE] = b"\x00" * META_SIZE
@@ -1463,7 +1488,7 @@ def restore_multiv2_boot(wrapped: bytes) -> Tuple[bytes, MultiV2Meta, SelectorCo
         pogo = bytes(k[meta.pogo_fw_off : meta.pogo_fw_off + meta.pogo_fw_bytes])
 
     req_koff = align_to(orig_span, PAGE)
-    req_file_off = PAGE + req_koff if (req_koff + 2 * PAGE == sel_off and bytes(k[req_koff : req_koff + 16]) == REQUEST_MAGIC) else -1
+    req_file_off = PAGE + req_koff if req_koff + 2 * PAGE == sel_off else -1
     core = SelectorCore(bytes(sel_clean), sel_mem, meta_off, sel_sha, pogo)
     return stock, meta, core, req_file_off
 
@@ -1999,7 +2024,7 @@ def inspect_boot_image(data: bytes, pdir: Optional[Path] = None) -> dict:
         krel = extract_kernel_release(stock, si.kernel_bytes)
         seq, target, hmask, active_pg = (0, 0, 0, -1)
         if req_off >= 0:
-            seq, target, hmask, active_pg = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16])
+            seq, target, hmask, active_pg = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
         k = memoryview(data)[PAGE:]
         elist = []
         for e in meta.entries:
@@ -2100,7 +2125,7 @@ def extract_stock_and_context(data: bytes) -> Tuple[bytes, str, Optional[Selecto
         entries = extract_loaded_entries_from_boot(data, meta)
         target, hmask = 0, 0
         if req_off >= 0:
-            _, target, hmask, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16])
+            _, target, hmask, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
         return stock, "PIANO-MULTIv2", core, entries, target, hmask
     leg_fmt, leg_stock = try_restore_legacy(data)
     if leg_fmt:
@@ -2190,7 +2215,7 @@ def cmd_install(args: argparse.Namespace) -> int:
     inp = ensure_regular_input_file(args.input, BOOT_BYTES)
     out = ensure_safe_output_path(args.output, [inp])
     pdir = resolve_payload_dir(args.payload_dir)
-    stock, migrated_from, embedded_core, _, prev_t, prev_h = extract_stock_and_context(inp.read_bytes())
+    stock, migrated_from, embedded_core, previous_entries, prev_t, prev_h = extract_stock_and_context(inp.read_bytes())
 
     if pdir:
         core = load_selector_core_from_dir(pdir)
@@ -2236,8 +2261,17 @@ def cmd_install(args: argparse.Namespace) -> int:
             )
         )
 
-    target = prev_t if prev_t <= 1 + len(loaded) else 0
-    hmask = prev_h
+    target = 1 if prev_t == 1 else 0
+    hmask = 0
+    new_ids = {entry.name.lower(): i for i, entry in enumerate(loaded, start=1)}
+    for old_id, entry in enumerate(previous_entries, start=1):
+        new_id = new_ids.get(entry.name.lower())
+        if new_id is None:
+            continue
+        if prev_t == old_id + 1:
+            target = new_id + 1
+        if prev_h & (1 << old_id):
+            hmask |= 1 << new_id
     if args.target is not None:
         target = resolve_target_arg(args.target, loaded)
     if args.hidden_mask is not None:
@@ -2303,7 +2337,7 @@ def cmd_remove(args: argparse.Namespace) -> int:
 
     prev_t, prev_h = 0, 0
     if req_off >= 0:
-        _, prev_t, prev_h, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16])
+        _, prev_t, prev_h, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
 
     # Remap target & HiddenMask cleanly after entry deletion
     new_t = prev_t
@@ -2344,7 +2378,7 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
 
     prev_t, prev_h = 0, 0
     if req_off >= 0:
-        _, prev_t, prev_h, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16])
+        _, prev_t, prev_h, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
 
     shim = find_bootshim(args.bootshim, pdir)
     base_sun = find_base_sunuefi(args.base_uefi, pdir, fallback_entry=old)
@@ -2402,7 +2436,7 @@ def cmd_rename(args: argparse.Namespace) -> int:
 
     prev_t, prev_h = 0, 0
     if req_off >= 0:
-        _, prev_t, prev_h, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16])
+        _, prev_t, prev_h, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
 
     core = apply_payload_pogo(embedded_core, pdir)
     packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=prev_t, init_hidden=prev_h)
@@ -2425,7 +2459,7 @@ def cmd_switch(args: argparse.Namespace) -> int:
         raise OfflineToolError("PIANO-NEXTv1 request pages not found in boot image.")
     entries = extract_loaded_entries_from_boot(bytes(data), meta)
     gen = meta.bundle_sha256[:16]
-    seq, target, hmask, active_pg = read_request_pages(bytes(data[req_off : req_off + 2 * PAGE]), gen)
+    seq, target, hmask, active_pg = read_request_pages(bytes(data[req_off : req_off + 2 * PAGE]), gen, meta.entry_count)
 
     if args.target is not None:
         target = resolve_target_arg(args.target, entries)

@@ -167,10 +167,12 @@ static int piano_gzip_inflate(const uint8_t *src, size_t src_len,
     if (err) { rc = -105; break; }
     if (btype == 0u) {
       c->BitBuf = 0; c->BitCnt = 0;
-      if (c->SrcPos + 4u > c->SrcLen) { rc = -106; break; }
+      if (c->SrcPos > c->SrcLen || c->SrcLen - c->SrcPos < 4u) { rc = -106; break; }
       uint16_t len = gz_rd16(c->Src + c->SrcPos), nlen = gz_rd16(c->Src + c->SrcPos + 2u);
       c->SrcPos += 4u;
-      if ((uint16_t)(len ^ 0xFFFFu) != nlen || c->SrcPos + len > c->SrcLen || c->DstPos + len > c->DstCap) { rc = -107; break; }
+      if (((uint32_t)len ^ (uint32_t)nlen) != 0xFFFFu ||
+          len > c->SrcLen - c->SrcPos ||
+          c->DstPos > c->DstCap || len > c->DstCap - c->DstPos) { rc = -107; break; }
       for (uint16_t i = 0; i < len; ++i) c->Dst[c->DstPos++] = c->Src[c->SrcPos++];
     } else if (btype == 1u) {
       if ((rc = gz_fixed(c)) || (rc = gz_huff_block(c))) break;

@@ -85,8 +85,15 @@ const I18N = {
     otaPreTitle: '发现待重启更新 ({slot})',
     otaPreDesc: '重启前预装，更新后无缝保留多系统',
     otaPreBtn: '预装到 {slot}',
-    otaPrePatchedTitle: '新槽位 ({slot}) 已就绪',
-    otaPrePatchedDesc: '现在可直接重启进入新版系统',
+    otaPrePatchedTitle: '非活动槽位 ({slot}) 已预装',
+    otaPrePatchedDesc: '引导组件、条目和启动设置已同步',
+    otaPreStaleTitle: '非活动槽位 ({slot}) 待同步',
+    otaPreStaleDesc: '引导组件、条目或启动设置已与当前槽位不同。切换槽位前可以重新同步。',
+    otaPreStaleBtn: '同步 {slot}',
+    otaRestoreBtn: '撤销预装',
+    otaRestoreTitle: '撤销 {slot} 的预装？',
+    otaRestoreBody: '将非活动槽位的 BOOT 恢复为原厂镜像。',
+    otaRestoreOk: '已还原 {slot} 的原厂 BOOT',
     otaInProgTitle: '系统更新写入中 ({slot})…',
     otaInProgDesc: '请等系统提示重启后再点刷新',
     otaPostTitle: '系统已更新为原厂引导',
@@ -138,7 +145,7 @@ const I18N = {
     stagedResetOk: '已恢复待安装内置默认',
     rebooting: '正在重启…',
     installOk: 'MultiBoot v2 已就绪',
-    installInactOk: '新槽位 {slot} 已预装完成，可以重启了',
+    installInactOk: '非活动槽位 {slot} 已预装完成',
     restoreOk: '已还原原厂 BOOT',
     needManager: '请在 KernelSU / SukiSU / Magisk 中打开',
     timeout: '操作超时，请重试',
@@ -240,8 +247,15 @@ const I18N = {
     otaPreTitle: 'Pending OTA Update ({slot})',
     otaPreDesc: 'Patch before rebooting to keep MultiBoot',
     otaPreBtn: 'Patch {slot}',
-    otaPrePatchedTitle: 'New Slot ({slot}) Ready',
-    otaPrePatchedDesc: 'Safe to reboot into updated OS now',
+    otaPrePatchedTitle: 'Inactive Slot ({slot}) Patched',
+    otaPrePatchedDesc: 'Boot components, entries and boot settings are in sync',
+    otaPreStaleTitle: 'Inactive Slot ({slot}) Out of Sync',
+    otaPreStaleDesc: 'Boot components, entries or boot settings differ from the active slot. Sync again before switching slots.',
+    otaPreStaleBtn: 'Sync {slot}',
+    otaRestoreBtn: 'Undo patch',
+    otaRestoreTitle: 'Undo patch on {slot}?',
+    otaRestoreBody: 'Restore the original stock BOOT on the inactive slot.',
+    otaRestoreOk: 'Stock BOOT restored on {slot}',
     otaInProgTitle: 'OTA Installing ({slot})…',
     otaInProgDesc: 'Wait until system prompts to reboot',
     otaPostTitle: 'Stock BOOT After Update',
@@ -293,7 +307,7 @@ const I18N = {
     stagedResetOk: 'Staged entry reset to default',
     rebooting: 'Rebooting…',
     installOk: 'MultiBoot v2 ready',
-    installInactOk: 'Slot {slot} patched — ready to reboot',
+    installInactOk: 'Inactive slot {slot} patched',
     restoreOk: 'Stock BOOT restored',
     needManager: 'Open inside KernelSU / SukiSU / Magisk',
     timeout: 'Timed out',
@@ -683,9 +697,11 @@ function renderState() {
   const otaTitle = $('ota-title');
   const otaDesc = $('ota-desc');
   const otaBtn = $('btn-ota-action');
+  const otaRestoreBtn = $('btn-ota-restore');
 
   otaCard.className = 'card ota-card hidden';
   otaBtn.classList.add('hidden');
+  otaRestoreBtn.classList.add('hidden');
   pendingOtaFn = null;
 
   const st = curStatus;
@@ -770,10 +786,18 @@ function renderState() {
       otaBtn.textContent = fmt('otaPreBtn', { slot: oSlot });
       otaBtn.classList.remove('hidden');
       pendingOtaFn = triggerInstallInactive;
-    } else if (otaState === 'pre_reboot_ota_patched') {
-      otaCard.className = 'card ota-card ok';
-      otaTitle.textContent = fmt('otaPrePatchedTitle', { slot: oSlot });
-      otaDesc.textContent = fmt('otaPrePatchedDesc', { slot: oSlot });
+    } else if (otaState === 'pre_reboot_ota_patched' || otaState === 'pre_reboot_ota_stale') {
+      const stale = otaState === 'pre_reboot_ota_stale';
+      otaCard.className = stale ? 'card ota-card warn' : 'card ota-card ok';
+      otaTitle.textContent = fmt(stale ? 'otaPreStaleTitle' : 'otaPrePatchedTitle', { slot: oSlot });
+      otaDesc.textContent = fmt(stale ? 'otaPreStaleDesc' : 'otaPrePatchedDesc', { slot: oSlot });
+      otaRestoreBtn.textContent = t('otaRestoreBtn');
+      otaRestoreBtn.classList.remove('hidden');
+      if (stale) {
+        otaBtn.textContent = fmt('otaPreStaleBtn', { slot: oSlot });
+        otaBtn.classList.remove('hidden');
+        pendingOtaFn = triggerInstallInactive;
+      }
     } else if (otaState === 'ota_in_progress') {
       otaCard.className = 'card ota-card warn';
       otaTitle.textContent = fmt('otaInProgTitle', { slot: oSlot });
@@ -830,6 +854,7 @@ function renderState() {
   $('top-loader').classList.toggle('hidden', !(busy || deepLoading));
   $('status-sync-lbl').classList.toggle('hidden', !deepLoading);
   otaBtn.disabled = busy || otaNeedsSelection || (pendingOtaFn === triggerInstallInactive ? !canInact : !canWrite);
+  otaRestoreBtn.disabled = !canInact;
   $('sec-restore').classList.toggle('hidden', !(st && st.wrapped));
   $('btn-restore').disabled = !canWrite;
 }
@@ -932,12 +957,7 @@ function applyHeavyDelta(res, action) {
   if (Array.isArray(res.config_entries)) curStatus.config_entries = res.config_entries;
   if (Array.isArray(res.available_builtins)) curStatus.available_builtins = res.available_builtins;
   if (res.staged_only) return true;
-  if (action === 'install-inactive') {
-    curStatus.ota_state = 'pre_reboot_ota_patched';
-    curStatus.other_wrapped = true;
-    curStatus.other_same_core = true;
-    return true;
-  }
+  if (action === 'install-inactive' || action === 'restore-inactive') return false;
   if (res.operation === 'restore' || action === 'restore') {
     curStatus.wrapped = false;
     curStatus.entries = [];
@@ -1070,6 +1090,7 @@ async function toggleEntryHidden(entry) {
     const res = await execAction('set-hidden', String(entry.id), entry.hidden ? '0' : '1');
     applyRequestDelta(res);
     showToast(t('hiddenOk'), 'ok');
+    if (curStatus && curStatus.other_wrapped) refresh(false);
   } catch (e) {
     showToast(e.message || t('failed'), 'err');
   } finally {
@@ -1502,6 +1523,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const res = await execAction('switch', selectedTarget);
       applyRequestDelta(res);
       showToast(t('savedOk'), 'ok');
+      if (curStatus && curStatus.other_wrapped) refresh(false);
     } catch (e) {
       showToast(e.message || t('failed'), 'err');
     } finally {
@@ -1521,6 +1543,16 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   $('btn-ota-action').addEventListener('click', () => { if (pendingOtaFn) pendingOtaFn(); });
+  $('btn-ota-restore').addEventListener('click', () => {
+    const slot = (curStatus && curStatus.other_slot) || '';
+    openConfirm(fmt('otaRestoreTitle', { slot }), t('otaRestoreBody'), async () => {
+      await runBootOp({
+        title: t('progOpRestore'),
+        okMsg: fmt('otaRestoreOk', { slot }),
+        action: 'restore-inactive',
+      });
+    });
+  });
 
   /* Add Entry Modal events */
   $('btn-add-entry').addEventListener('click', openAddModal);

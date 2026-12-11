@@ -322,7 +322,8 @@ int PianoBootSelectEntry(const PIANO_MULTI_META *M, const void *Fdt, uint64_t Ba
 
   uint64_t Pages = (M->OriginalImageSize + 4095U) & ~4095ULL;
   if (Pages <= M->SelectorOffset && PIANO_BOOT_REQUEST_PAGES_BYTES <= M->SelectorOffset - Pages) {
-    PianoBootRequestRead((const void *)(uintptr_t)(Base + Pages), M->BundleSha256, &Requested, &HiddenMask);
+    PianoBootRequestReadForCount((const void *)(uintptr_t)(Base + Pages), M->BundleSha256,
+                                 M->EntryCount, &Requested, &HiddenMask);
   }
 
   /* Hardware safety hatch: holding Vol+ or Vol- after ABL handoff forces the interactive menu

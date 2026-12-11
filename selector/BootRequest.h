@@ -19,6 +19,12 @@
 
 /* Reads one 64-byte record; its stored CRC field at 36 is treated as zero. */
 uint32_t PianoBootRequestCrc32(const void *Record);
+/* Reads both target and hidden_mask from the 8 KiB ping-pong pages,
+ * rejecting any page whose target exceeds EntryCount (1..PIANO_BOOT_REQUEST_MAX)
+ * so a corrupted/stale page never shadows the other valid ping-pong page. */
+void PianoBootRequestReadForCount(const void *Pages, const uint8_t Generation[16],
+                                  unsigned EntryCount,
+                                  unsigned *TargetOut, uint32_t *HiddenMaskOut);
 /* Reads both target and hidden_mask from the 8 KiB ping-pong pages. */
 void PianoBootRequestRead(const void *Pages, const uint8_t Generation[16],
                           unsigned *TargetOut, uint32_t *HiddenMaskOut);

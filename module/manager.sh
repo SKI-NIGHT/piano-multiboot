@@ -5,6 +5,7 @@ STATE_DIR=/data/adb/piano-multiboot
 ENTRIES_DIR="$STATE_DIR/entries"
 ENTRIES_CONF="$STATE_DIR/entries.conf"
 INSTALL_STATE="$STATE_DIR/install-state.json"
+INACTIVE_STATE="$STATE_DIR/inactive-install-state.json"
 OP_LOG="$STATE_DIR/op.log"
 OP_STATE="$STATE_DIR/op.state"
 OP_OUT="$STATE_DIR/op.out"
@@ -67,40 +68,21 @@ if [ "${1:-}" = "read-op-log" ] || [ "${1:-}" = "poll-op" ]; then
   exit 0
 fi
 
+background_op=false
 if [ "${1:-}" = "start-op" ]; then
+  background_op=true
   shift
-  _subop="${1:-}"
-  [ -n "$_subop" ] || { echo "start-op requires sub-action" >&2; exit 2; }
-  mkdir -p "$STATE_DIR" 2>/dev/null || true
-  if [ -f "$OP_STATE" ] && [ "$(cat "$OP_STATE" 2>/dev/null)" = "running" ] && [ -f "$OP_PID" ]; then
-    _oldpid=$(cat "$OP_PID" 2>/dev/null || echo "")
-    if [ -n "$_oldpid" ] && kill -0 "$_oldpid" 2>/dev/null; then
-      echo "已有 BOOT 操作正在后台执行中，请等待完成。" >&2
-      exit 2
-    fi
-  fi
-  : > "$OP_LOG"
-  : > "$OP_OUT"
-  : > "$OP_ERR"
-  printf 'running\n' > "$OP_STATE"
-  (
-    rc=0
-    /system/bin/sh "$MODPATH/manager.sh" "$@" > "$OP_OUT" 2> "$OP_ERR" || rc=$?
-    printf 'done:%d\n' "$rc" > "$OP_STATE"
-  ) </dev/null >/dev/null 2>&1 &
-  printf '%s\n' "$!" > "$OP_PID"
-  printf '{"operation":"start-op","started":true,"subop":"%s","pid":%s}\n' "$(json_escape "$_subop")" "$!"
-  exit 0
+  [ "$#" -gt 0 ] || { echo "start-op requires sub-action" >&2; exit 2; }
 fi
 
 op_log_init() {
-  mkdir -p "$STATE_DIR" 2>/dev/null || true
-  : > "$OP_LOG"
+  [ "$background_op" = true ] || return 0
   export PIANO_PROGRESS_LOG="$OP_LOG"
   printf '%s|5|%s\n' "$(date +%H:%M:%S)" "$1" >> "$OP_LOG"
 }
 
 op_log() {
+  [ "$background_op" = true ] || return 0
   printf '%s|%s|%s\n' "$(date +%H:%M:%S)" "$1" "$2" >> "$OP_LOG"
 }
 
@@ -370,7 +352,9 @@ piano_quick_status() {
   entries_arr=$(json_field_entries_arr "$full")
   [ -n "$entries_arr" ] || entries_arr="[]"
 
-  chosen=0; tname=none; seq=0; gen=""
+  chosen=$(json_field_num "$full" target)
+  tname=$(json_field_str "$full" target_name)
+  seq=0; gen=""
   if [ "$wrapped" = "true" ]; then
     if info=$("$request" status --device "$bootdev" 2>/dev/null); then
       chosen=$(json_field_num "$info" target)
@@ -385,6 +369,7 @@ piano_quick_status() {
   # 2. Inspect inactive slot (skip redundant --payload-dir hashing unless wrapped)
   other_present=false; other_wrapped=false; other_foreign=false; other_foreign_restorable=false
   other_same_core=false; other_rel=""; other_stock_sha=""; other_valid=false
+  other_target=""; other_hidden=""
   if [ -b "$other_bootdev" ]; then
     other_present=true
     if "$request" status --device "$other_bootdev" >/dev/null 2>&1; then
@@ -400,6 +385,8 @@ piano_quick_status() {
       other_same_core=$(json_field_bool "$ofull" same_core)
       other_rel=$(json_field_str "$ofull" boot_kernel_release)
       other_stock_sha=$(json_field_str "$ofull" stock_sha256)
+      other_target=$(json_field_num "$ofull" target)
+      other_hidden=$(json_field_num "$ofull" hidden_mask)
     fi
   fi
 
@@ -408,6 +395,21 @@ piano_quick_status() {
   ota_state="none"
   ota_target_slot=""
   can_patch_inactive=false
+  inactive_prepared=false
+  inactive_synced=false
+
+  if [ "$other_wrapped" = true ] && [ -n "$other_stock_sha" ]; then
+    prepared=$(cat "$INACTIVE_STATE" 2>/dev/null || true)
+    if [ "$(json_field_str "$prepared" source_slot)" = "$slot" ] &&
+       [ "$(json_field_str "$prepared" slot)" = "$other_slot" ] &&
+       [ "$(json_field_str "$prepared" stock_sha256)" = "$other_stock_sha" ]; then
+      inactive_prepared=true
+    fi
+    if [ "$same_entries" = true ] && [ "$other_same_core" = true ] &&
+       [ -n "$chosen" ] && [ "$other_target" = "$chosen" ] && [ "$other_hidden" = "$hidden_mask" ]; then
+      inactive_synced=true
+    fi
+  fi
 
   if [ "$other_valid" = "true" ] && { [ "$other_foreign" = "false" ] || [ "$other_foreign_restorable" = "true" ]; }; then
     [ "$ota_signal" = "in_progress" ] || can_patch_inactive=true
@@ -427,9 +429,11 @@ piano_quick_status() {
     else
       ota_state="not_installed"; ota_target_slot="$slot"
     fi
-  elif [ "$ota_signal" = "pending_reboot" ]; then
-    if [ "$other_wrapped" = "true" ] && [ "$other_same_core" = "true" ]; then
+  elif [ "$inactive_prepared" = true ] || [ "$ota_signal" = "pending_reboot" ]; then
+    if [ "$inactive_synced" = true ]; then
       ota_state="pre_reboot_ota_patched"
+    elif [ "$other_wrapped" = true ]; then
+      ota_state="pre_reboot_ota_stale"
     else
       ota_state="pre_reboot_ota"
     fi
@@ -450,7 +454,7 @@ piano_quick_status() {
 
   needs_ota=false
   case "$ota_state" in
-    post_reboot_ota|pre_reboot_ota|pre_reboot_ota_candidate) needs_ota=true ;;
+    post_reboot_ota|pre_reboot_ota|pre_reboot_ota_candidate|pre_reboot_ota_stale) needs_ota=true ;;
   esac
 
   cfg_json=$(emit_config_entries_json)
@@ -944,19 +948,7 @@ do_remove_entry() {
   fi
 }
 
-current_active_target_arg() {
-  if info=$("$request" status --device "$bootdev" 2>/dev/null); then
-    t=$(json_field_num "$info" target)
-    if [ -n "$t" ] && [ "$t" -ge 1 ]; then
-      printf 'entry:%d' $((t - 1))
-      return 0
-    fi
-  fi
-  printf 'menu'
-}
-
 main() {
-flock -x 9
 piano_ensure_entries_conf "$STATE_DIR" "$payload"
 
 # Refresh again before any operation that consumes the installed entry list.
@@ -995,7 +987,9 @@ case "$operation" in
       pre_reboot_ota|pre_reboot_ota_candidate)
         echo "OTA 自动检测: 发现非活动槽位 ($other_slot) 存在新版原厂 BOOT，可在重启前于 WebUI 一键预装！" ;;
       pre_reboot_ota_patched)
-        echo "OTA 自动检测: 非活动槽位 ($other_slot) 已预装多系统引导，可直接重启完成 OTA！" ;;
+        echo "非活动槽位 ($other_slot) 已预装多系统引导。" ;;
+      pre_reboot_ota_stale)
+        echo "非活动槽位 ($other_slot) 的引导组件、条目或启动设置与当前槽位不一致。" ;;
       post_reboot_ota)
         echo "OTA 自动检测: 当前槽位 ($slot) 为原厂 BOOT（内核校验一致），打开 WebUI 可一键恢复多系统引导！" ;;
       not_installed)
@@ -1016,7 +1010,7 @@ case "$operation" in
     res=$("$request" set --device "$bootdev" --target "$arg1")
     if [ "$operation" = "switch-reboot" ]; then
       op_log 99 "启动方式已写入，1 秒后自动重启设备..."
-      (sleep 1; /system/bin/reboot) >/dev/null 2>&1 </dev/null &
+      (sleep 1; /system/bin/reboot) 9>&- >/dev/null 2>&1 </dev/null &
       printf '{"operation":"switch-reboot","target":"%s","rebooting":true}\n' "$(json_escape "$arg1")"
     else
       op_log 99 "启动方式已原子保存"
@@ -1075,9 +1069,25 @@ case "$operation" in
     [ -b "$other_bootdev" ] || { op_log -1 "找不到非活动槽位: $other_bootdev"; echo "找不到非活动槽位块设备: $other_bootdev" >&2; exit 1; }
     sig=$(detect_ab_ota_signal)
     [ "$sig" != "in_progress" ] || { op_log -1 "OTA 正在后台写入中"; echo "OTA 正在后台写入非活动槽位，请等待系统提示重启后再执行！" >&2; exit 1; }
-    tgt=$(current_active_target_arg)
-    out=$("$repack" install --device "$other_bootdev" --payload-dir "$payload" --entries-file "$ENTRIES_CONF" --target "$tgt" --execute)
-    printf '%s\n' "$out" > "$STATE_DIR/inactive-install-state.json"
+    tgt=menu
+    hmask=0
+    if [ "$(json_field_bool "$active_status" wrapped)" = true ]; then
+      current_target=$(json_field_num "$active_status" target)
+      hmask=$(json_field_num "$active_status" hidden_mask)
+      [ -n "$current_target" ] && [ -n "$hmask" ] || {
+        echo "无法读取当前槽位的启动目标和隐藏状态。" >&2
+        exit 1
+      }
+      if [ "$current_target" -ge 1 ]; then
+        tgt="entry:$((current_target - 1))"
+      fi
+    fi
+    out=$("$repack" install --device "$other_bootdev" --payload-dir "$payload" --entries-file "$ENTRIES_CONF" \
+      --target "$tgt" --hidden-mask "$hmask" --execute)
+    prep_sha=$(json_field_str "$out" stock_sha256)
+    [ "${#prep_sha}" -eq 64 ] || { echo "非活动槽位已写入，但缺少原厂 BOOT 校验值。" >&2; exit 1; }
+    printf '{"source_slot":"%s","slot":"%s","stock_sha256":"%s"}\n' "$slot" "$other_slot" "$prep_sha" > "$INACTIVE_STATE.tmp"
+    mv -f "$INACTIVE_STATE.tmp" "$INACTIVE_STATE"
     op_log 99 "非活动槽位 ($other_slot) 预装完成"
     emit_boot_op_result "$out"
     ;;
@@ -1085,7 +1095,12 @@ case "$operation" in
     op_log_init "正在还原非活动槽位 ($other_slot) 原厂 BOOT"
     piano_check_unlocked
     [ -b "$other_bootdev" ] || { op_log -1 "找不到非活动槽位"; echo "找不到非活动槽位块设备: $other_bootdev" >&2; exit 1; }
+    sig=$(detect_ab_ota_signal)
+    [ "$sig" != "in_progress" ] || { echo "OTA 正在写入非活动槽位，已取消还原。" >&2; exit 1; }
     out=$("$repack" restore --device "$other_bootdev" --execute)
+    rm -f "$INACTIVE_STATE"
+    restored_sha=$(json_field_str "$out" stock_sha256)
+    printf '%s:%s\n' "$other_slot" "$restored_sha" > "$STATE_DIR/seen-inactive-sha.txt"
     op_log 99 "非活动槽位原厂 BOOT 还原完成"
     emit_boot_op_result "$out"
     ;;
@@ -1106,4 +1121,30 @@ case "$operation" in
     ;;
 esac
 }
-main 9>"$STATE_DIR/entries.lock"
+run_locked() {
+  if [ "$background_op" != true ]; then
+    flock -x 9
+    main
+    return
+  fi
+
+  flock -xn 9 || { echo "有其他多系统操作正在执行，请稍后重试。" >&2; return 1; }
+  : > "$OP_LOG"
+  : > "$OP_OUT"
+  : > "$OP_ERR"
+  rm -f "$OP_PID"
+  printf 'running\n' > "$OP_STATE.tmp"
+  mv -f "$OP_STATE.tmp" "$OP_STATE"
+  (
+    # Keep the inherited lock until the result is published.
+    set +e
+    (set -e; main) > "$OP_OUT" 2> "$OP_ERR"
+    printf 'done:%d\n' "$?" > "$OP_STATE.tmp"
+    mv -f "$OP_STATE.tmp" "$OP_STATE"
+  ) </dev/null >/dev/null 2>&1 &
+  worker=$!
+  printf '%s\n' "$worker" > "$OP_PID"
+  printf '{"operation":"start-op","started":true,"subop":"%s","pid":%s}\n' "$(json_escape "$operation")" "$worker"
+}
+
+run_locked 9>"$STATE_DIR/entries.lock"

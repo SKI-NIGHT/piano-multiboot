@@ -148,7 +148,7 @@ struct record {
   int valid;
 };
 
-static void read_record(struct record *r, const unsigned char generation[16]) {
+static void read_record(struct record *r, const unsigned char generation[16], uint32_t entry_count) {
   unsigned char *p = r->page;
   unsigned nonzero = 0, reserved = 0;
   uint32_t ver = le32(p + 16);
@@ -167,9 +167,10 @@ static void read_record(struct record *r, const unsigned char generation[16]) {
   r->target = le32(p + 32);
   r->valid = nonzero && !reserved && !memcmp(p, request_magic, 16) &&
              !memcmp(p + 40, generation, 16) &&
-             le32(p + 20) == 64u && r->target <= PIANO_BOOT_REQUEST_MAX &&
+             le32(p + 20) == 64u && r->target <= entry_count &&
              le32(p + 36) == PianoBootRequestCrc32(p) &&
              (r->sequence || (r->target == PIANO_BOOT_REQUEST_MENU && r->hidden_mask == 0u));
+  r->hidden_mask &= (1u << entry_count) - 1u;
 }
 
 static int resolve_target_arg(const char *arg, const PIANO_MULTI_META *meta, uint32_t *out_target) {
@@ -264,7 +265,7 @@ int main(int argc, char **argv) {
       close(fd);
       return fail("cannot read request page");
     }
-    read_record(&recs[i], gen);
+    read_record(&recs[i], gen, meta.EntryCount);
   }
   if (!recs[0].valid && !recs[1].valid) { close(fd); return fail("both request pages invalid"); }
   if (recs[0].valid && recs[1].valid && recs[0].sequence == recs[1].sequence &&

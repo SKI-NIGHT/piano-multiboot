@@ -208,7 +208,7 @@ jobs:
           fd = bytearray(3 * 1024 * 1024)
           fd[0x28:0x2c] = b"_FVH"
           Path("build/test-raw.fd").write_bytes(fd)
-          raw_pogo = b"old embedded firmware"
+          raw_pogo = b"".join(hashlib.sha256(bytes([n])).digest() for n in range(4))
           old_pogo = pm.lz4_frame_compress(raw_pogo, deterministic=True)
           assert old_pogo == pm.lz4_frame_compress(raw_pogo, deterministic=True)
           wrapped, _ = pm.build_uefi_container(
