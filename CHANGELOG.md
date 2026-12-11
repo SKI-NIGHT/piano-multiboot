@@ -4,10 +4,25 @@
 
 ---
 
-## Unreleased
+## 未发布
 
-- Lite 与 PC 包从固定 SunUEFI BSD 源码构建 BootShim，并校验裸 FD 大小。
-- CI 从固定 SunUEFI 提交下载、校验并转换 WN8030 MCU 固件，Lite 与 PC 包内置 pogo_fw.lz4；不内置第三方 OS 载荷。使用 Selector 自身 LZ4 解码器验证产物，并在 same_core 中检查实际生效的 Pogo 固件，避免升级跳过。
+### Lite 与 PC 工具
+
+- Lite 和 PC 离线包随附从固定版本 SunUEFI 源码构建的 BootShim，以及经过校验的 WN8030 磁吸键盘固件。第三方系统镜像由用户按需导入，Lite 界面隐藏内置镜像相关选项。
+- C 和 Python 统一校验 BootShim、键盘固件和 UEFI 容器。全局键盘固件优先于旧条目内嵌固件，并参与引导组件的更新检测。
+
+### AuxiliaryOS 的 Windows 直启
+
+- WebUI 和 PC 离线工具支持启用或关闭 Windows 直启，并设置 0–60 秒的 AuxiliaryOS 选单等待时间。新导入的 AuxiliaryOS 镜像默认启用直启，等待 3 秒。兼容的镜像设为 0 秒时跳过 AuxiliaryOS 选单。
+- WebUI 从当前 BOOT 中已安装的条目读取直启设置，保存设置时同步条目缓存，避免显示的等待时间与实际启动配置不一致。
+
+### 条目、OTA 与还原
+
+- 打开 WebUI 或启动 Android 后自动将条目缓存与当前 BOOT 对齐。界面分别提示 Selector、键盘固件和条目缓存的状态。
+- 重打包时按条目名称保留启动目标和隐藏状态。最新的启动请求页无效时，Selector、C 和 Python 会回退到另一张有效页。
+- 非活动槽位的预装状态在刷新后仍可识别。引导组件、条目或启动设置变化后可重新同步，也可从 WebUI 撤销预装。OTA 正在写入时会拦截非活动槽位的预装和还原。
+- 修复后台操作同时发起时覆盖进度日志和结果的问题。主动还原当前 BOOT 后清除安装标记，卸载模块时保留用户配置和已有备份。
+- 收紧 BOOT、AVB、无损还原目录、UEFI 容器和 gzip 的边界校验，改善异常镜像的识别。
 
 ## v1.1.0 (2026-12-08)
 
