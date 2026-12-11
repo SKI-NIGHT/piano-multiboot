@@ -200,3 +200,14 @@ bash tests/run_tests.sh
 
 本项目代码采用 **[BSD-2-Clause-Patent](LICENSE)** 许可证发布。
 再分发或二次开发时请保留各源码文件原有的版权与许可证声明；如引用了 [Project SunUEFI](https://github.com/slwyts/Project-SunUEFI) 相关设计、固件或文档，请一并遵守上游署名要求并链接回原仓库。
+
+## Lite：BootShim 与可选键盘固件
+
+Lite 与 PC 离线包内置从 BSD-2-Clause-Patent SunUEFI 源码构建的 BootShim，适用于链接地址 0xA7100000、长度 0x300000 的兼容 FD；其他 FD 请使用匹配的 Shim 或预封装载荷。来源见 [vendor/sunuefi](vendor/sunuefi)。公开包不分发 WN8030 原厂 MCU 固件。
+
+```bash
+python3 tools/prepare_pogo.py --download -o pogo_fw.lz4
+# 或：python3 tools/prepare_pogo.py --input MCU_Upgrade.bin -o pogo_fw.lz4
+```
+
+PC 发布包中的脚本在根目录（去掉 tools/）。用户主动下载固定 SunUEFI 版本并校验 SHA-256，或导入相同版本本地固件。将输出放入离线工具 payload/ 目录，或以 root 权限复制到已安装模块的 `/data/adb/modules/piano_multiboot/payload/pogo_fw.lz4`，随后通过 WebUI 重新安装引导（先确认槽位并备份原厂 BOOT）。仅复制文件不会更新 BOOT；工具本身不访问设备、不刷写。已导入载荷内嵌固件优先。

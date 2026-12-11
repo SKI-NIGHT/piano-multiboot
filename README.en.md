@@ -109,3 +109,14 @@ bash tests/run_tests.sh
 ## License
 
 Licensed under **[BSD-2-Clause-Patent](LICENSE)**. Please preserve original copyright & SPDX headers and maintain attribution links to [Project SunUEFI](https://github.com/slwyts/Project-SunUEFI) when redistributing or deriving from this work.
+
+## Lite: BootShim and optional keyboard firmware
+
+Lite and PC bundles include a source-built BSD-2-Clause-Patent SunUEFI BootShim for compatible FDs linked at 0xA7100000 with size 0x300000. Other FDs require a matching shim or a pre-wrapped payload. See [vendor/sunuefi](vendor/sunuefi). No OEM WN8030 firmware is redistributed.
+
+```bash
+python3 tools/prepare_pogo.py --download -o pogo_fw.lz4
+# or: python3 tools/prepare_pogo.py --input MCU_Upgrade.bin -o pogo_fw.lz4
+```
+
+For the PC bundle omit tools/ from the script path. Place the result in payload/ for offline use, or explicitly copy it as root to the installed module's `/data/adb/modules/piano_multiboot/payload/pogo_fw.lz4` and reinstall the wrapper via WebUI (verify slot and back up stock BOOT first). Copying alone does not change BOOT; the preparation tool performs no device I/O. Embedded firmware in an imported payload takes priority.

@@ -48,6 +48,9 @@ jobs:
         run: |
           bash tools/build_selector.sh
 
+      - name: Build redistributable SunUEFI BootShim
+        run: bash tools/build_bootshim.sh
+
       - name: Build static ARM64 & host x86_64 C CLI tools
         run: |
           bash tools/build_android_tools.sh
@@ -109,6 +112,12 @@ jobs:
           [ -n "$REL_VER" ] || REL_VER="$MOD_VER"
 
           python3 tools/build_module_zip.py --profile lite
+          python3 - << 'PY'
+          import glob, zipfile
+          with zipfile.ZipFile(glob.glob("build/Piano-MultiBoot-Lite-*.zip")[0]) as z:
+              assert "payload/bootshim.bin" in z.namelist()
+              assert not any(n.endswith((".uefi", "pogo_fw.lz4", "MCU_Upgrade.bin")) for n in z.namelist())
+          PY
 
           DIST="build/release-dist"
           rm -rf "$DIST"
@@ -129,8 +138,8 @@ jobs:
           PC_STAGE="build/stage-pc"
           rm -rf "$PC_STAGE"
           mkdir -p "$PC_STAGE/payload" "$PC_STAGE/bin-linux-x86_64"
-          cp -f tools/piano_multiboot_offline.py README.md README.en.md LICENSE "$PC_STAGE/"
-          cp -f build/profile-lite/payload/selector.bin build/profile-lite/payload/policy.json "$PC_STAGE/payload/"
+          cp -f tools/piano_multiboot_offline.py tools/prepare_pogo.py README.md README.en.md LICENSE "$PC_STAGE/"
+          cp -f build/profile-lite/payload/selector.bin build/profile-lite/payload/bootshim.bin build/profile-lite/payload/policy.json "$PC_STAGE/payload/"
           cp -f build/bin-host/piano-multiboot-repack build/bin-host/piano-multiboot-request "$PC_STAGE/bin-linux-x86_64/"
           (cd "$PC_STAGE" && zip -qr "$GITHUB_WORKSPACE/$DIST/piano-multiboot-offline-pc-v${REL_VER}.zip" .)
 

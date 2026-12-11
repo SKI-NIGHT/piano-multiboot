@@ -687,6 +687,10 @@ static int build_uefi_from_file(const uint8_t *raw, size_t raw_len,
       snprintf(r.error, sizeof(r.error), "raw UEFI .fd requires --bootshim (432 B BootShim)");
       r.valid = 0; if (info_out) *info_out = r; return -1;
     }
+    if (memcmp(bootshim + 56, "ARMd", 4) || up_le64(bootshim + 16) != pay_n) {
+      snprintf(r.error, sizeof(r.error), "raw UEFI .fd size does not match BootShim FD_SIZE; provide a matching shim");
+      r.valid = 0; if (info_out) *info_out = r; return -1;
+    }
     prepend_shim = 1;
   }
 

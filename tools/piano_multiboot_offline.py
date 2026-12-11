@@ -975,6 +975,8 @@ def build_uefi_container(
             raise OfflineToolError(
                 "Raw UEFI .fd requires 432 B bootshim.bin (provide --payload-dir or --bootshim)."
             )
+        if len(bootshim) > PAGE or bootshim[56:60] != b"ARMd" or struct.unpack_from("<Q", bootshim, 16)[0] != len(raw):
+            raise OfflineToolError("Raw UEFI .fd size does not match BootShim FD_SIZE; provide a matching shim.")
         entry_blob = bootshim + raw
     else:
         entry_blob = raw

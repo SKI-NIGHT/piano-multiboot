@@ -97,12 +97,16 @@ def add_file(zf: zipfile.ZipFile, arcname: str, src: Path, compress: bool = True
 def stage_lite_payload() -> Path:
     sel_bin = BUILD / "selector.bin"
     sel_json = BUILD / "selector.json"
+    shim = BUILD / "bootshim.bin"
+    if not shim.is_file():
+        raise SystemExit("missing bootshim.bin: run bash tools/build_bootshim.sh")
     if not sel_bin.is_file() or not sel_json.is_file():
         raise SystemExit(f"missing built selector artifacts: {sel_bin} / {sel_json}")
     sel_meta = json.loads(sel_json.read_text(encoding="utf-8"))
     prof_pay = BUILD / "profile-lite" / "payload"
     prof_pay.mkdir(parents=True, exist_ok=True)
     (prof_pay / "selector.bin").write_bytes(sel_bin.read_bytes())
+    (prof_pay / "bootshim.bin").write_bytes(shim.read_bytes())
     (prof_pay / "default_entries.conf").write_text(
         "# Piano MultiBoot v2 default entries (Lite: import UEFI payloads in WebUI)\n",
         encoding="utf-8",
@@ -117,6 +121,8 @@ def stage_lite_payload() -> Path:
         "selector_memory_bytes": sel_meta["memory_bytes"],
         "selector_metadata_offset": sel_meta["metadata_offset"],
         "selector_sha256": sel_meta["sha256"],
+        "bootshim_bytes": shim.stat().st_size,
+        "bootshim_sha256": hashlib.sha256(shim.read_bytes()).hexdigest(),
         "builtins": [],
     }
     (prof_pay / "policy.json").write_text(json.dumps(policy, indent=2) + "\n", encoding="utf-8")
@@ -148,6 +154,9 @@ def package_profile(profile: str) -> dict:
         add_file(zf, "bin/piano-multiboot-request", BUILD / "bin-arm64" / "piano-multiboot-request", compress=True)
 
         for p in sorted(prof_pay.iterdir()):
+            # Do not leak locally staged firmware or OS payloads into Lite ZIP.
+            if profile == "lite" and p.name not in {"selector.bin", "bootshim.bin", "policy.json", "default_entries.conf"}:
+                continue
             if not p.is_file():
                 continue
             # Pre-compressed large .uefi containers stored uncompressed for fast on-device install
