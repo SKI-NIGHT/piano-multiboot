@@ -124,6 +124,7 @@ arg2=${3:-}
 arg3=${4:-}
 arg4=${5:-}
 arg5=${6:-}
+arg6=${7:-}
 
 mkdir -p "$ENTRIES_DIR" /sdcard/Download/PianoMultiBoot 2>/dev/null || true
 piano_ensure_entries_conf "$STATE_DIR" "$payload"
@@ -182,11 +183,15 @@ emit_config_entries_json() {
       fi
     fi
     _sz=$(stat -c %s "$_full" 2>/dev/null || echo 0)
+    _kind=uefi_raw
+    if [ -f "$_full" ] && [ "$(od -An -tx1 -j32 -N4 "$_full" 2>/dev/null | tr -d ' \n')" = 04000000 ]; then
+      _kind=auxos
+    fi
     [ "$_first" = 1 ] || printf ','
     _first=0
-    printf '{"id":%d,"key":"%s","name":"%s","icon":"%s","accent":"#%s","is_custom":%s,"has_builtin":%s,"source_label":"%s","bytes":%s}' \
+    printf '{"id":%d,"key":"%s","name":"%s","icon":"%s","accent":"#%s","is_custom":%s,"has_builtin":%s,"source_label":"%s","bytes":%s,"kind":"%s"}' \
       "$_idx" "$(json_escape "$_k")" "$(json_escape "$_nm")" "$(json_escape "$_ic")" \
-      "$(printf '%s' "$_ac" | tr 'A-F' 'a-f')" "$_is_custom" "$_has_def" "$(json_escape "$_lbl")" "$_sz"
+      "$(printf '%s' "$_ac" | tr 'A-F' 'a-f')" "$_is_custom" "$_has_def" "$(json_escape "$_lbl")" "$_sz" "$_kind"
   done < "$ENTRIES_CONF"
   printf ']'
 }
@@ -484,15 +489,6 @@ validate_user_path() {
   [ -f "$p" ] || { echo "找不到文件: $p" >&2; exit 2; }
 }
 
-default_pogo_arg() {
-  for cand in "$payload/windows.uefi" "$payload/linux.uefi" "$payload/macos.uefi"; do
-    if [ -f "$cand" ]; then
-      printf '%s' "--pogo-from $cand"
-      return 0
-    fi
-  done
-}
-
 count_config_entries() {
   _c=0
   while IFS= read -r _ln || [ -n "$_ln" ]; do
@@ -571,7 +567,7 @@ emit_boot_op_result() {
 }
 
 do_add_entry() {
-  src="$1"; opt_name="${2:-}"; opt_icon="${3:-}"; opt_accent="${4:-}"; opt_dw="${5:-1}"
+  src="$1"; opt_name="${2:-}"; opt_icon="${3:-}"; opt_accent="${4:-}"; opt_dw="${5:-1}"; opt_sec="${6:-0}"
   cur_n=$(count_config_entries)
   [ "$cur_n" -lt 5 ] || { op_log -1 "已达上限 6 个条目"; echo "最多支持 6 个系统条目（Android + 5 个 UEFI/OS），请先移除一个条目。" >&2; exit 2; }
 
@@ -624,7 +620,6 @@ do_add_entry() {
       tmp_uefi="$ENTRIES_DIR/$new_key.tmp.$$"
       final_uefi="$ENTRIES_DIR/$new_key.uefi"
 
-      pogo_a=$(default_pogo_arg)
       base_a=""
       [ ! -f "$payload/linux.uefi" ] || base_a="--base-uefi $payload/linux.uefi"
       name_a=""; [ -z "$opt_name" ] || name_a="--name"
@@ -635,7 +630,7 @@ do_add_entry() {
       # shellcheck disable=SC2086
       imp=$("$repack" import-uefi --file "$src" --payload-dir "$payload" \
         ${name_a:+$name_a "$opt_name"} ${icon_a:+$icon_a "$opt_icon"} ${acc_a:+$acc_a "$opt_accent"} \
-        --direct-windows "$dw" $base_a $pogo_a --output "$tmp_uefi")
+        --direct-windows "$dw" --windows-menu-seconds "$opt_sec" $base_a --output "$tmp_uefi")
 
       f_name=$(json_field_str "$imp" name)
       f_icon=$(json_field_str "$imp" icon)
@@ -671,7 +666,7 @@ do_add_entry() {
 }
 
 do_upgrade_entry() {
-  idx="$1"; fp="$2"; opt_dw="${3:-1}"
+  idx="$1"; fp="$2"; opt_dw="${3:-1}"; opt_sec="${4:-0}"
   is_live=false
   boot_is_wrapped && is_live=true
   if [ "$is_live" = "true" ]; then
@@ -702,12 +697,11 @@ do_upgrade_entry() {
   base_arg=""
   if [ -f "$efull" ]; then base_arg="--base-uefi $efull"
   elif [ -f "$payload/linux.uefi" ]; then base_arg="--base-uefi $payload/linux.uefi"; fi
-  pogo_a=$(default_pogo_arg)
 
   # shellcheck disable=SC2086
   imp=$("$repack" import-uefi --file "$fp" --payload-dir "$payload" $hint_arg \
-    --name "$ename" --icon "$eicon" --accent "$eacc" --direct-windows "$dw" \
-    $base_arg $pogo_a --output "$tmp_uefi")
+    --name "$ename" --icon "$eicon" --accent "$eacc" --direct-windows "$dw" --windows-menu-seconds "$opt_sec" \
+    $base_arg --output "$tmp_uefi")
 
   : > "$tmp_conf"
   _c=0
@@ -736,6 +730,89 @@ do_upgrade_entry() {
     rm -f "$tmp_conf"
     printf '%s\n' "$src_base" > "$ENTRIES_DIR/$ekey.label"
     emit_staged_result "upgrade-entry"
+  fi
+}
+
+config_entry_path() {
+  _conf_path=$(printf '%s' "$1" | cut -d'|' -f5)
+  case "$_conf_path" in
+    /*) printf '%s\n' "$_conf_path" ;;
+    ?*) printf '%s/%s\n' "$payload" "$_conf_path" ;;
+    *) return 1 ;;
+  esac
+}
+
+do_windows_direct_info() {
+  case "$1" in [1-5]) ;; *) echo "非法条目编号" >&2; exit 2 ;; esac
+  if boot_is_wrapped; then
+    exec "$repack" windows-direct-info --device "$bootdev" --entry-id "$1"
+  fi
+  line=$(get_config_line_by_idx "$1")
+  cf=$(config_entry_path "$line")
+  exec "$repack" inspect-uefi --file "$cf"
+}
+
+do_windows_direct_entry() {
+  idx="$1"; dw="$2"; sec="$3"
+  case "$idx" in [1-5]) ;; *) echo "非法条目编号" >&2; exit 2 ;; esac
+  live=false
+  if boot_is_wrapped; then
+    live=true
+    op_log_init "正在设置 AuxiliaryOS 的 Windows 直启 (#$idx)"
+    piano_check_unlocked
+  fi
+  line=$(get_config_line_by_idx "$idx" || true)
+  cf=$(config_entry_path "$line" || true)
+  tmp_uefi="$ENTRIES_DIR/windows-direct.tmp.$$"
+  tmp_conf="$STATE_DIR/entries.tmp.$$"
+  trap 'rm -f "$tmp_uefi" "$tmp_conf"' EXIT
+  sync_config=false
+  if [ "$live" = true ]; then
+    out=$("$repack" windows-direct --device "$bootdev" --entry-id "$idx" \
+      --direct-windows "$dw" --windows-menu-seconds "$sec" --entry-output "$tmp_uefi" \
+      --require-running-kernel --execute)
+    printf '%s\n' "$out" > "$INSTALL_STATE"
+    previous=$(json_field_str "$out" previous_entry_sha256)
+    if [ -n "$previous" ] && [ -f "$cf" ]; then
+      local_sha=$(sha256sum "$cf" | cut -d' ' -f1)
+      [ "$local_sha" != "$previous" ] || sync_config=true
+    fi
+    if [ "$sync_config" = false ]; then
+      op_log 99 "已更新当前 BOOT。模块缓存中没有相同条目，未改动缓存。"
+    fi
+  else
+    [ -f "$cf" ] || { echo "找不到条目 #$idx" >&2; exit 2; }
+    info=$("$repack" inspect-uefi --file "$cf")
+    [ "$(json_field_str "$info" kind)" = auxos ] || { echo "该条目不是 AuxiliaryOS" >&2; exit 2; }
+    "$repack" import-uefi --file "$cf" --direct-windows "$dw" --windows-menu-seconds "$sec" \
+      --output "$tmp_uefi" >/dev/null
+    sync_config=true
+  fi
+  if [ "$sync_config" = true ]; then
+    key=$(printf '%s' "$line" | cut -d'|' -f1)
+    final="$ENTRIES_DIR/$key.uefi"
+    n=0
+    : > "$tmp_conf"
+    while IFS= read -r row || [ -n "$row" ]; do
+      case "$row" in ''|'#'*) printf '%s\n' "$row" >> "$tmp_conf"; continue ;; esac
+      n=$((n + 1))
+      if [ "$n" = "$idx" ]; then
+        printf '%s|%s\n' "$(printf '%s' "$row" | cut -d'|' -f1-4)" "$final" >> "$tmp_conf"
+      else
+        printf '%s\n' "$row" >> "$tmp_conf"
+      fi
+    done < "$ENTRIES_CONF"
+    if [ "$cf" != "$final" ] && [ ! -f "$ENTRIES_DIR/$key.label" ]; then
+      printf '%s\n' "$(basename "$cf")" > "$ENTRIES_DIR/$key.label"
+    fi
+    mv -f "$tmp_uefi" "$final"
+    mv -f "$tmp_conf" "$ENTRIES_CONF"
+  fi
+  if [ "$live" = true ]; then
+    tagged=$(printf '%s' "$out" | sed "s/}$/,\"config_synced\":$sync_config}/")
+    emit_boot_op_result "$tagged"
+  else
+    emit_staged_result "windows-direct-entry"
   fi
 }
 
@@ -902,10 +979,16 @@ case "$operation" in
     fi
     ;;
   add-entry)
-    do_add_entry "$arg1" "$arg2" "$arg3" "$arg4" "$arg5"
+    do_add_entry "$arg1" "$arg2" "$arg3" "$arg4" "$arg5" "$arg6"
     ;;
   upgrade-entry)
-    do_upgrade_entry "$arg1" "$arg2" "$arg3"
+    do_upgrade_entry "$arg1" "$arg2" "$arg3" "$arg4"
+    ;;
+  windows-direct-info)
+    do_windows_direct_info "$arg1"
+    ;;
+  windows-direct-entry)
+    do_windows_direct_entry "$arg1" "$arg2" "$arg3"
     ;;
   reset-entry)
     do_reset_entry "$arg1"

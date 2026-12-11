@@ -118,30 +118,6 @@ orig_nanosic_probe_tramp:
     b    nanosic_probe_resume
 """
 
-FAST_AUTOBOOT_UNIT_YAML = b"""name: autoboot-windows
-type: service
-description: Automatically boot Windows Boot Manager once display is ready
-wanted-by:
-  - user
-after:
-  - system
-  - bootmgrd
-before:
-  - desktop-session
-requires:
-  - bootmgrd
-conditions:
-  bus-object: /kernel/window/0
-  retry: 1
-service:
-  mode: once
-  console: log
-  actions:
-    start:
-      execute: [/bin/busctl, --timeout, "-1", call, /system/bootmgr, Boot, '{"id":"windows:sda37"}']
-"""
-
-
 def align(v, p):
     return (v + p - 1) // p * p
 
@@ -420,7 +396,9 @@ def main():
     # Pack into build/winaux.bin, build/payload/*, build/dual-boot-a.img (target=menu) + test copy if requested
     sys.path.insert(0, str(DB))
     import build_winaux
-    build_winaux.AUTOBOOT_UNIT_YAML = FAST_AUTOBOOT_UNIT_YAML
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
+    from piano_multiboot_offline import ensure_direct_windows_initrd
+    build_winaux.inject_direct_windows_initrd = ensure_direct_windows_initrd
     sys.argv = [
         "build_winaux.py",
         "--auxos-img", str(OUT_AUX),

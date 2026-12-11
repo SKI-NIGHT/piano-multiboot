@@ -76,6 +76,16 @@ python3 tools/piano_multiboot_offline.py restore -i boot_quad.img -o boot_restor
 
 ---
 
+## AuxiliaryOS Windows Direct Boot
+
+In the WebUI, set automatic Windows startup and the AuxiliaryOS menu duration during import or upgrade, or use the gear button for an existing AuxiliaryOS entry. Turning off direct boot restores the original AuxiliaryOS menu. With direct boot enabled, **0 seconds** skips the AuxiliaryOS menu and **1–60 seconds** displays an interactive countdown before starting Windows. To skip the outer MultiBoot menu as well, set the default boot target to that entry.
+
+Automatic startup requires a unique Windows Boot Manager. If it is missing or ambiguous, AuxiliaryOS opens its normal menu. The PC tool edits an existing BOOT image without reimporting the source file.
+
+    python3 tools/piano_multiboot_offline.py windows-direct -i boot_quad.img -o boot_direct.img -e "WINDOWS DP" --direct-windows 1 --windows-menu-seconds 0
+
+The status command reports the direct boot setting per AuxiliaryOS entry. The same flags are available during import with pack-uefi, install, add, and upgrade. Omitting both flags during a prepacked AuxiliaryOS import preserves its settings.
+
 ## Entry Naming Rules (Enforced Across All 4 Layers)
 
 - **Length**: `1..15` ASCII characters (trimmed, collapsed spaces, uppercased).
@@ -119,4 +129,4 @@ python3 tools/prepare_pogo.py --download -o pogo_fw.lz4
 # or: python3 tools/prepare_pogo.py --input MCU_Upgrade.bin -o pogo_fw.lz4
 ```
 
-For the PC bundle omit tools/ from the script path. Place the result in payload/ for offline use, or explicitly copy it as root to the installed module's `/data/adb/modules/piano_multiboot/payload/pogo_fw.lz4` and reinstall the wrapper via WebUI (verify slot and back up stock BOOT first). Copying alone does not change BOOT; the preparation tool performs no device I/O. Embedded firmware in an imported payload takes priority.
+For the PC bundle omit tools/ from the script path. Place the result in payload/ for offline use, or explicitly copy it as root to the installed module's `/data/adb/modules/piano_multiboot/payload/pogo_fw.lz4` and reinstall the wrapper via WebUI. Copying alone does not change BOOT; the preparation tool performs no device I/O. A verified global Pogo firmware in the active payload directory takes priority over firmware embedded in an entry so updates take effect.

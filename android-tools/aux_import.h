@@ -11,28 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const char kAutobootWindowsYaml[] =
-  "name: autoboot-windows\n"
-  "type: service\n"
-  "description: Automatically boot Windows Boot Manager once display and ADSP/GLINK are ready\n"
-  "wanted-by:\n"
-  "  - user\n"
-  "after:\n"
-  "  - system\n"
-  "  - bootmgrd\n"
-  "before:\n"
-  "  - desktop-session\n"
-  "requires:\n"
-  "  - bootmgrd\n"
-  "conditions:\n"
-  "  bus-object: /kernel/window/0\n"
-  "  retry: 1\n"
-  "service:\n"
-  "  mode: once\n"
-  "  console: log\n"
-  "  actions:\n"
-  "    start:\n"
-  "      execute: [/bin/busctl, --timeout, \"-1\", call, /system/bootmgr, Boot, '{\"id\":\"windows:sda37\"}']\n";
+#include "aux_autoboot.generated.h"
 
 struct aux_inspect_result {
   int valid;
@@ -103,7 +82,9 @@ static int cpio_find_trailer(const uint8_t *rd, size_t rlen, size_t *trailer_off
       if (has_autoboot) *has_autoboot = found_ab;
       return 0;
     }
-    if (strstr(name, "autoboot-windows.yaml")) found_ab = 1;
+    if (rd[pos + 110u + nsz - 1u] != 0) return -1;
+    if (!strcmp(name, "etc/esysmgr/units/autoboot-windows.yaml") ||
+        !strcmp(name, "./etc/esysmgr/units/autoboot-windows.yaml")) found_ab = 1;
     size_t doff = (pos + 110u + nsz + 3u) & ~(size_t)3u;
     if (doff > rlen || fsz > rlen - doff) return -1;
     pos = (doff + fsz + 3u) & ~(size_t)3u;
@@ -146,6 +127,18 @@ static struct aux_inspect_result inspect_aux_buffer(const uint8_t *buf, size_t l
       snprintf(r.error, sizeof(r.error), "PIANO-WINAUXv1 internal SHA-256 mismatch");
       return r;
     }
+    uint64_t ko = aux_le64(buf + 32), kb = aux_le64(buf + 40);
+    uint64_t ks = aux_le64(buf + 48), d = aux_le64(buf + 56), ds = aux_le64(buf + 64);
+    uint64_t i = aux_le64(buf + 72), is = aux_le64(buf + 80);
+    uint64_t po = aux_le64(buf + 88), ps = aux_le64(buf + 96);
+    if (ko < 4096u || ko > len || kb < 64u || kb > len - ko ||
+        ks < 0x100000u || ks > 0x4000000u ||
+        d < ko + kb || d > len || ds < 64u || ds > len - d ||
+        i < d + ds || i > len || is < 4096u || is > 0x100000u || is > len - i ||
+        (ps && (po < i + is || po > len || ps < 64u || ps > len - po)) || (!ps && po)) {
+      snprintf(r.error, sizeof(r.error), "PIANO-WINAUXv1 invalid component extents");
+      return r;
+    }
     r.valid = 1;
     r.is_prepacked_winaux = 1;
     r.dtb_matches_piano = 1;
@@ -153,12 +146,9 @@ static struct aux_inspect_result inspect_aux_buffer(const uint8_t *buf, size_t l
     r.dtb_bytes = aux_le64(buf + 64);
     r.initrd_bytes = aux_le64(buf + 80);
     r.pogo_fw_bytes = aux_le64(buf + 96);
-    uint64_t ioff = aux_le64(buf + 72);
-    if (ioff + r.initrd_bytes <= len) {
-      int ab = 0;
-      cpio_find_trailer(buf + ioff, (size_t)r.initrd_bytes, NULL, NULL, &ab);
-      r.has_autoboot = ab;
-    }
+    r.initrd_off = (size_t)i;
+    r.initrd_len = (size_t)is;
+    cpio_find_trailer(buf + i, (size_t)is, NULL, NULL, &r.has_autoboot);
     snprintf(r.dtb_model, sizeof(r.dtb_model), "PIANO-WINAUXv1 container");
     return r;
   }
@@ -259,101 +249,194 @@ static struct aux_inspect_result inspect_aux_buffer(const uint8_t *buf, size_t l
   return r;
 }
 
-static int build_winaux_from_aux_img(const uint8_t *aux_buf, size_t aux_len,
-                                     const uint8_t *pogo_lz4, size_t pogo_len,
-                                     int direct_windows,
-                                     uint8_t **out_buf, size_t *out_len,
-                                     struct aux_inspect_result *out_info) {
-  uint8_t *kraw = NULL;
-  struct aux_inspect_result r = inspect_aux_buffer(aux_buf, aux_len, &kraw);
-  if (out_info) *out_info = r;
-  if (!r.valid) { free(kraw); return -1; }
-
-  /* If input is already a valid PIANO-WINAUXv1 container, copy it verbatim! */
-  if (r.is_prepacked_winaux) {
-    uint8_t *copy = (uint8_t *)malloc(aux_len);
-    if (!copy) return -2;
-    memcpy(copy, aux_buf, aux_len);
-    *out_buf = copy;
-    *out_len = aux_len;
-    return 0;
-  }
-
-  /* 1. Compress raw ARM64 kernel into standard LZ4 Frame (256 KiB blocks) */
-  uint8_t *klz4 = NULL;
-  size_t klz4_len = 0;
-  if (piano_lz4_frame_compress(kraw, (size_t)r.kernel_raw_bytes, &klz4, &klz4_len) != 0) {
-    free(kraw);
-    return -3;
-  }
-  free(kraw);
-
-  /* 2. Prepare initrd (inject autoboot-windows.yaml if requested & not already present) */
-  const uint8_t *src_rd = aux_buf + r.initrd_off;
-  uint8_t *rd_buf = NULL;
-  size_t rd_len = r.initrd_len;
-  if (direct_windows && !r.has_autoboot) {
-    size_t trailer_off = 0; uint32_t max_ino = 0x200000u;
-    if (cpio_find_trailer(src_rd, r.initrd_len, &trailer_off, &max_ino, NULL) != 0) {
-      free(klz4); return -4;
+static int aux_control_initrd(const uint8_t *rd, size_t len, int seconds,
+                              uint8_t **out, size_t *out_len) {
+  if (len > 0x100000u || seconds < -1 || seconds > 60) return -1;
+  const char *dirs[] = {"etc", "etc/esysmgr", "etc/esysmgr/units"};
+  const char *script = "etc/esysmgr/piano-autoboot-windows.sh";
+  const char *unit = "etc/esysmgr/units/autoboot-windows.yaml";
+  const char *marker = "tmp/.bootmenu-shown";
+  int seen_tmp = 0, seen_marker = 0;
+  uint8_t *copy = calloc(1, len + 4096u + sizeof(kAutobootWindowsScript) + sizeof(kAutobootWindowsYaml));
+  if (!copy) return -1;
+  uint32_t max_ino = 0x200000u;
+  unsigned seen = 0;
+  size_t pos = 0, used = 0;
+  int found = 0;
+  while (pos + 110u <= len) {
+    const uint8_t *p = rd + pos;
+    uint32_t ino, size, nsz;
+    if ((memcmp(p, "070701", 6) && memcmp(p, "070702", 6)) ||
+        parse_cpio_hex8(p + 6, &ino) || parse_cpio_hex8(p + 54, &size) ||
+        parse_cpio_hex8(p + 94, &nsz) || !nsz || nsz > len - pos - 110u) goto invalid;
+    size_t name_end = pos + 110u + nsz;
+    size_t doff = (name_end + 3u) & ~(size_t)3u;
+    if (rd[name_end - 1u] || doff > len || size > len - doff) goto invalid;
+    size_t next = (doff + size + 3u) & ~(size_t)3u;
+    if (next > len) goto invalid;
+    const char *name = (const char *)p + 110u;
+    if (nsz > 2u && !memcmp(name, "./", 2)) name += 2;
+    if (!strcmp(name, "TRAILER!!!")) {
+      for (size_t i = next; i < len; ++i) if (rd[i]) goto invalid;
+      found = 1;
+      break;
     }
-    rd_buf = (uint8_t *)calloc(1, trailer_off + 4096u);
-    if (!rd_buf) { free(klz4); return -5; }
-    memcpy(rd_buf, src_rd, trailer_off);
-    size_t p = trailer_off;
-    p += append_cpio_entry(rd_buf + p, "etc", 0040755u, NULL, 0, max_ino + 1u);
-    p += append_cpio_entry(rd_buf + p, "etc/esysmgr", 0040755u, NULL, 0, max_ino + 2u);
-    p += append_cpio_entry(rd_buf + p, "etc/esysmgr/units", 0040755u, NULL, 0, max_ino + 3u);
-    p += append_cpio_entry(rd_buf + p, "etc/esysmgr/units/autoboot-windows.yaml", 0100644u,
-                           (const uint8_t *)kAutobootWindowsYaml, sizeof(kAutobootWindowsYaml) - 1u, max_ino + 4u);
-    p += append_cpio_entry(rd_buf + p, "TRAILER!!!", 0u, NULL, 0, 0u);
-    rd_len = (p + 511u) & ~(size_t)511u;
-  } else {
-    rd_buf = (uint8_t *)malloc(r.initrd_len);
-    if (!rd_buf) { free(klz4); return -5; }
-    memcpy(rd_buf, src_rd, r.initrd_len);
+    int is_marker = !strcmp(name, marker);
+    int owned_marker = is_marker && size == sizeof(kAutobootMenuMarker) - 1u &&
+                       !memcmp(rd + doff, kAutobootMenuMarker, size);
+    if (strcmp(name, unit) && strcmp(name, script) && !owned_marker) {
+      if (!strcmp(name, "tmp")) seen_tmp = 1;
+      if (is_marker) seen_marker = 1;
+      memcpy(copy + used, p, next - pos);
+      used += next - pos;
+      if (ino > max_ino) max_ino = ino;
+      for (unsigned j = 0; j < 3u; ++j)
+        if (!strcmp(name, dirs[j])) seen |= 1u << j;
+    }
+    pos = next;
   }
+  if (!found) goto invalid;
+  if (seconds < 0 && used == pos) {
+    memcpy(copy, rd, len);
+    used = len;
+  } else {
+    if (seconds >= 0) {
+      char yaml[sizeof(kAutobootWindowsYaml) + 8u];
+      int yaml_len = snprintf(yaml, sizeof(yaml), kAutobootWindowsYaml, (unsigned)seconds);
+      if (max_ino > UINT32_MAX - 7u || yaml_len < 0 || (size_t)yaml_len >= sizeof(yaml)) goto invalid;
+      for (unsigned j = 0; j < 3u; ++j)
+        if (!(seen & (1u << j)))
+          used += append_cpio_entry(copy + used, dirs[j], 0040755u, NULL, 0, ++max_ino);
+      used += append_cpio_entry(copy + used, script, 0100644u,
+                               (const uint8_t *)kAutobootWindowsScript, sizeof(kAutobootWindowsScript) - 1u, ++max_ino);
+      used += append_cpio_entry(copy + used, unit, 0100644u,
+                               (const uint8_t *)yaml, (size_t)yaml_len, ++max_ino);
+      if (!seconds && !seen_marker) {
+        if (!seen_tmp)
+          used += append_cpio_entry(copy + used, "tmp", 0041777u, NULL, 0, ++max_ino);
+        used += append_cpio_entry(copy + used, marker, 0100644u,
+                                  (const uint8_t *)kAutobootMenuMarker,
+                                  sizeof(kAutobootMenuMarker) - 1u, ++max_ino);
+      }
+    }
+    used += append_cpio_entry(copy + used, "TRAILER!!!", 0u, NULL, 0, 0);
+    used = (used + 511u) & ~(size_t)511u;
+    if (used < 4096u) used = 4096u;
+    if (used > 0x100000u) goto invalid;
+  }
+  *out = copy;
+  *out_len = used;
+  return 0;
+invalid:
+  free(copy);
+  return -1;
+}
 
-  /* 3. Assemble 4 KiB-aligned PIANO-WINAUXv1 container */
+static int aux_menu_seconds(const uint8_t *rd, size_t len) {
+  static const char key[] = "/etc/esysmgr/piano-autoboot-windows.sh, \"";
+  for (size_t i = 0; i + sizeof(key) + 1u < len; ++i) {
+    if (memcmp(rd + i, key, sizeof(key) - 1u)) continue;
+    size_t j = i + sizeof(key) - 1u;
+    if (rd[j] < '0' || rd[j] > '9') continue;
+    int n = rd[j++] - '0';
+    if (rd[j] >= '0' && rd[j] <= '9') n = n * 10 + rd[j++] - '0';
+    if (rd[j] == '"' && rd[j + 1] == ']' && n <= 60) return n;
+  }
+  return -1;
+}
+
+/* Package already-compressed components without changing kernel, DTB or Pogo bytes. */
+static int pack_aux_components(const uint8_t *klz4, size_t klz4_len, size_t kraw_len,
+                               const uint8_t *dtb, size_t dtb_len, const uint8_t *rd, size_t rd_len,
+                               const uint8_t *pogo, size_t pogo_len,
+                               uint8_t **out_buf, size_t *out_len) {
   size_t k_off = 4096u;
   size_t d_off = (k_off + klz4_len + 4095u) & ~(size_t)4095u;
-  size_t i_off = (d_off + r.dtb_len + 4095u) & ~(size_t)4095u;
-  size_t p_off = 0, total = 0;
-  if (pogo_lz4 && pogo_len >= 64u) {
-    p_off = (i_off + rd_len + 4095u) & ~(size_t)4095u;
-    total = (p_off + pogo_len + 4095u) & ~(size_t)4095u;
-  } else {
-    total = (i_off + rd_len + 4095u) & ~(size_t)4095u;
-  }
-
-  uint8_t *out = (uint8_t *)calloc(1, total);
-  if (!out) { free(klz4); free(rd_buf); return -6; }
+  size_t i_off = (d_off + dtb_len + 4095u) & ~(size_t)4095u;
+  size_t p_off = pogo_len ? (i_off + rd_len + 4095u) & ~(size_t)4095u : 0u;
+  size_t total = ((p_off ? p_off + pogo_len : i_off + rd_len) + 4095u) & ~(size_t)4095u;
+  uint8_t *out = calloc(1, total);
+  if (!out) return -1;
   memcpy(out + k_off, klz4, klz4_len);
-  memcpy(out + d_off, aux_buf + r.dtb_off, r.dtb_len);
-  memcpy(out + i_off, rd_buf, rd_len);
-  if (p_off) memcpy(out + p_off, pogo_lz4, pogo_len);
-  free(klz4);
-  free(rd_buf);
-
-  uint8_t psha[32];
-  piano_sha256(out + 4096u, total - 4096u, psha);
+  memcpy(out + d_off, dtb, dtb_len);
+  memcpy(out + i_off, rd, rd_len);
+  if (p_off) memcpy(out + p_off, pogo, pogo_len);
   memcpy(out, "PIANO-WINAUXv1\0", 16);
   uint32_t ver = 1u, hsz = 160u;
   memcpy(out + 16, &ver, 4); memcpy(out + 20, &hsz, 4);
   uint64_t fields[11] = {
-    total, k_off, klz4_len, r.kernel_raw_bytes,
-    d_off, r.dtb_len, i_off, rd_len,
+    total, k_off, klz4_len, kraw_len, d_off, dtb_len, i_off, rd_len,
     p_off, p_off ? pogo_len : 0u, 0u
   };
   memcpy(out + 24, fields, sizeof(fields));
-  memcpy(out + 112, psha, 32);
-
+  piano_sha256(out + 4096u, total - 4096u, out + 112);
   *out_buf = out;
   *out_len = total;
+  return 0;
+}
+
+static int repack_aux_components(const uint8_t *src, size_t len, const uint64_t p[7],
+                                 uint64_t poff, uint64_t plen, int seconds,
+                                 uint8_t **out, size_t *out_len) {
+  if (p[0] > len || p[1] > len - p[0] || p[3] > len || p[4] > len - p[3] ||
+      p[5] > len || p[6] > len - p[5] || poff > len || plen > len - poff) return -1;
+  uint8_t *rd = NULL; size_t rd_len = 0;
+  if (aux_control_initrd(src + p[5], (size_t)p[6], seconds, &rd, &rd_len)) return -1;
+  int rc = pack_aux_components(src + p[0], (size_t)p[1], (size_t)p[2],
+                               src + p[3], (size_t)p[4], rd, rd_len, src + poff, (size_t)plen,
+                               out, out_len);
+  free(rd);
+  return rc;
+}
+
+static int build_winaux_from_aux_img(const uint8_t *aux_buf, size_t aux_len,
+                                     const uint8_t *pogo_lz4, size_t pogo_len, int seconds,
+                                     uint8_t **out_buf, size_t *out_len, struct aux_inspect_result *out_info) {
+  uint8_t *kraw = NULL;
+  struct aux_inspect_result r = inspect_aux_buffer(aux_buf, aux_len, &kraw);
+  if (out_info) *out_info = r;
+  if (!r.valid) { free(kraw); return -1; }
+  if (r.is_prepacked_winaux) {
+    if (seconds == -2) {
+      uint8_t *copy = malloc(aux_len);
+      if (!copy) return -1;
+      memcpy(copy, aux_buf, aux_len);
+      *out_buf = copy;
+      *out_len = aux_len;
+      return 0;
+    }
+    uint64_t p[7];
+    for (unsigned i = 0; i < 7u; ++i) p[i] = aux_le64(aux_buf + 32u + i * 8u);
+    if (repack_aux_components(aux_buf, aux_len, p, aux_le64(aux_buf+88), aux_le64(aux_buf+96),
+                              seconds, out_buf, out_len)) return -1;
+  } else {
+    uint8_t *klz4 = NULL;
+    size_t klz4_len = 0, rd_len = r.initrd_len;
+    if (piano_lz4_frame_compress(kraw, (size_t)r.kernel_raw_bytes, &klz4, &klz4_len)) {
+      free(kraw);
+      return -1;
+    }
+    free(kraw);
+    const uint8_t *rd = aux_buf + r.initrd_off;
+    uint8_t *replacement = NULL;
+    int mode = seconds == -2 && !r.has_autoboot ? 0 : seconds;
+    if (mode != -2 && aux_control_initrd(rd, rd_len, mode, &replacement, &rd_len)) {
+      free(klz4);
+      return -1;
+    }
+    int rc = pack_aux_components(klz4, klz4_len, (size_t)r.kernel_raw_bytes,
+                                 aux_buf + r.dtb_off, r.dtb_len, replacement ? replacement : rd, rd_len,
+                                 pogo_lz4, pogo_len >= 64u ? pogo_len : 0u, out_buf, out_len);
+    free(replacement);
+    free(klz4);
+    if (rc) return rc;
+  }
   if (out_info) {
-    out_info->initrd_bytes = rd_len;
-    out_info->pogo_fw_bytes = p_off ? pogo_len : 0u;
-    out_info->has_autoboot = (direct_windows || r.has_autoboot) ? 1 : 0;
+    out_info->initrd_bytes = aux_le64(*out_buf + 80);
+    out_info->pogo_fw_bytes = aux_le64(*out_buf + 96);
+    int ab = 0;
+    cpio_find_trailer(*out_buf + aux_le64(*out_buf + 72), (size_t)out_info->initrd_bytes, NULL, NULL, &ab);
+    out_info->has_autoboot = ab;
   }
   return 0;
 }

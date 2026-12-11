@@ -116,9 +116,11 @@ ICON_ACCENTS = {
 
 AUTOBOOT_UNIT_YAML = b"""name: autoboot-windows
 type: service
-description: Automatically boot Windows Boot Manager once display and ADSP/GLINK are ready
+timeout: infinity
+description: Start Windows when AuxiliaryOS finds exactly one Windows Boot Manager
 wanted-by:
   - user
+  - desktop-session
 after:
   - system
   - bootmgrd
@@ -134,7 +136,63 @@ service:
   console: log
   actions:
     start:
-      execute: [/bin/busctl, --timeout, "-1", call, /system/bootmgr, Boot, '{"id":"windows:sda37"}']
+      execute: [/bin/sh, /etc/esysmgr/piano-autoboot-windows.sh, "%u"]
+"""
+
+# AuxiliaryOS checks its startup marker before opening the menu. Seed it in
+# the initramfs for zero seconds so the desktop cannot show a competing menu.
+AUTOBOOT_MENU_MARKER = b"piano-autoboot-windows\n"
+# bootmenu --list columns are backend, entry ID, title and detail (tab-separated).
+# The entry ID names the volume containing bootmgfw.efi, usually the ESP.
+AUTOBOOT_SCRIPT = br"""seconds="$1"
+marker=/tmp/.bootmenu-shown
+marker_owner=piano-autoboot-windows
+marker_temp=""
+fallback() {
+    # Release only our marker. --startup claims it atomically if the
+    # desktop is also trying to open its startup menu.
+    if [ "$seconds" = 0 ] && [ "$(/bin/toolbox cat "$marker" 2>/dev/null)" = "$marker_owner" ]; then
+        /bin/toolbox rm -f "$marker"
+        if [ -n "$marker_temp" ]; then
+            /bin/toolbox rm -f "$marker_temp"
+        fi
+        /bin/bootmenu --startup
+    fi
+    exit 0
+}
+if [ "$seconds" = 0 ] && [ ! -e "$marker" ]; then
+    # Some AuxiliaryOS builds mount a new /tmp after unpacking the initramfs.
+    temp=$(/bin/toolbox mktemp /tmp/piano-bootmenu.XXXXXX)
+    if [ -n "$temp" ]; then
+        /bin/toolbox printf '%s\n' "$marker_owner" > "$temp"
+        if /bin/toolbox ln -s "$temp" "$marker" 2>/dev/null; then
+            marker_temp="$temp"
+        else
+            /bin/toolbox rm -f "$temp"
+        fi
+    fi
+fi
+if ! entries=$(/bin/bootmenu --list); then
+    fallback
+fi
+# AuxiliaryOS sh requires pipelines and logical lists to stay on one line.
+target=$(/bin/toolbox printf '%s\n' "$entries" | /bin/toolbox grep '^UEFI	windows:.*	' | /bin/toolbox cut -f 2)
+case "$target" in
+    windows:|windows:*:*|*[!a-zA-Z0-9:._-]*) fallback ;;
+    windows:*) ;;
+    *) fallback ;;
+esac
+if [ "$seconds" -gt 0 ]; then
+    if ! /bin/bootmenu --startup --timeout "$seconds" --default "$target"; then
+        /bin/toolbox rm -f "$marker"
+    fi
+else
+    /bin/busctl --timeout -1 call /system/bootmgr Boot "{\"id\":\"$target\"}"
+    # If the EFI call returns, the loader did not leave AuxiliaryOS running
+    # Windows. Offer the user the normal menu again.
+    fallback
+fi
+exit 0
 """
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -451,8 +509,10 @@ def _xxh32_header_checksum(flg: int, bd: int) -> int:
     return (h >> 8) & 0xFF
 
 
-def lz4_frame_compress(raw: bytes) -> bytes:
+def lz4_frame_compress(raw: bytes, *, deterministic: bool = False) -> bytes:
     """Compress raw bytes into LZ4 Frame (B5 256 KiB blocks, no content CRC)."""
+    if deterministic:
+        return _lz4_frame_compress_pure(raw)
     try:
         import lz4.frame  # type: ignore[import-not-found]
         return lz4.frame.compress(
@@ -469,7 +529,10 @@ def lz4_frame_compress(raw: bytes) -> bytes:
     if lz4_bin:
         return subprocess.check_output([lz4_bin, "-9", "-B5", "--no-frame-crc", "-c"], input=raw)
 
-    # Pure-Python fallback (zero external dependencies)
+    return _lz4_frame_compress_pure(raw)
+
+
+def _lz4_frame_compress_pure(raw: bytes) -> bytes:
     flg = 0x60  # version=01, block_indep=1, block_csum=0, content_size=0, content_csum=0
     bd = 0x50   # B5 = 256 KiB max block size
     hc = _xxh32_header_checksum(flg, bd)
@@ -611,43 +674,106 @@ def _cpio_newc_entry(name: str, mode: int, data: bytes, ino: int) -> bytes:
     return bytes(out)
 
 
-def ensure_direct_windows_initrd(initrd: bytes) -> bytes:
-    if not initrd.startswith((b"070701", b"070702")):
-        raise OfflineToolError("AuxiliaryOS initramfs is not uncompressed newc cpio.")
-    if b"etc/esysmgr/units/autoboot-windows.yaml" in initrd:
-        return initrd
+AUX_AUTOBOOT_DIRS = ("etc", "etc/esysmgr", "etc/esysmgr/units")
+AUX_AUTOBOOT_SCRIPT_PATH = "etc/esysmgr/piano-autoboot-windows.sh"
+AUX_AUTOBOOT_UNIT_PATH = "etc/esysmgr/units/autoboot-windows.yaml"
+AUX_AUTOBOOT_MARKER_PATH = "tmp/.bootmenu-shown"
+
+
+def rewrite_aux_autoboot(initrd: bytes, seconds: int) -> bytes:
+    """Use -1 to disable the managed service, or 0..60 for its menu delay."""
+    if not -1 <= seconds <= 60:
+        raise OfflineToolError("Invalid Windows menu time.")
     pos = 0
-    trailer_pos = None
     max_ino = 0x200000
+    present = set()
+    kept = bytearray()
     while pos + 110 <= len(initrd) and initrd[pos : pos + 6] in (b"070701", b"070702"):
-        ino = int(initrd[pos + 6 : pos + 14], 16)
-        max_ino = max(max_ino, ino)
-        filesize = int(initrd[pos + 54 : pos + 62], 16)
-        namesize = int(initrd[pos + 94 : pos + 102], 16)
-        name = initrd[pos + 110 : pos + 110 + namesize - 1].decode("utf-8", "replace")
+        try:
+            ino = int(initrd[pos + 6 : pos + 14], 16)
+            size = int(initrd[pos + 54 : pos + 62], 16)
+            namesize = int(initrd[pos + 94 : pos + 102], 16)
+        except ValueError as exc:
+            raise OfflineToolError("Invalid AuxiliaryOS initramfs CPIO header.") from exc
+        name_end = pos + 110 + namesize
+        data_off = align_to(name_end, 4)
+        nxt = align_to(data_off + size, 4)
+        if namesize < 1 or nxt > len(initrd) or initrd[name_end - 1] != 0:
+            raise OfflineToolError("Invalid AuxiliaryOS initramfs CPIO entry.")
+        name = initrd[pos + 110 : name_end - 1].decode("utf8", "replace").removeprefix("./")
         if name == "TRAILER!!!":
-            trailer_pos = pos
+            if any(initrd[nxt:]):
+                raise OfflineToolError("Additional data after the AuxiliaryOS initramfs CPIO archive.")
             break
-        data_off = (pos + 110 + namesize + 3) & ~3
-        pos = (data_off + filesize + 3) & ~3
-    if trailer_pos is None:
+        owned_marker = (name == AUX_AUTOBOOT_MARKER_PATH and
+                        initrd[data_off:data_off + size] == AUTOBOOT_MENU_MARKER)
+        if name not in (AUX_AUTOBOOT_UNIT_PATH, AUX_AUTOBOOT_SCRIPT_PATH) and not owned_marker:
+            kept += initrd[pos:nxt]
+            present.add(name)
+            max_ino = max(max_ino, ino)
+        pos = nxt
+    else:
         raise OfflineToolError("Could not locate TRAILER!!! in AuxiliaryOS initramfs.")
-    extra = bytearray()
-    for idx, (ename, emode, edata) in enumerate(
-        [
-            ("etc", 0o040755, b""),
-            ("etc/esysmgr", 0o040755, b""),
-            ("etc/esysmgr/units", 0o040755, b""),
-            ("etc/esysmgr/units/autoboot-windows.yaml", 0o100644, AUTOBOOT_UNIT_YAML),
-        ],
-        start=1,
-    ):
-        extra += _cpio_newc_entry(ename, emode, edata, max_ino + idx)
-    extra += _cpio_newc_entry("TRAILER!!!", 0, b"", 0)
-    merged = bytearray(initrd[:trailer_pos]) + extra
-    while len(merged) & 511:
-        merged.append(0)
-    return bytes(merged)
+    if seconds < 0 and len(kept) == pos:
+        return initrd
+    if seconds >= 0:
+        items = [(name, 0o040755, b"") for name in AUX_AUTOBOOT_DIRS if name not in present]
+        items += [
+            (AUX_AUTOBOOT_SCRIPT_PATH, 0o100644, AUTOBOOT_SCRIPT),
+            (AUX_AUTOBOOT_UNIT_PATH, 0o100644, AUTOBOOT_UNIT_YAML % seconds),
+        ]
+        if seconds == 0 and AUX_AUTOBOOT_MARKER_PATH not in present:
+            if "tmp" not in present:
+                items.append(("tmp", 0o041777, b""))
+            items.append((AUX_AUTOBOOT_MARKER_PATH, 0o100644, AUTOBOOT_MENU_MARKER))
+        if max_ino > 0xFFFFFFFF - len(items):
+            raise OfflineToolError("AuxiliaryOS initramfs inode number is too large.")
+        for ino, (name, mode, data) in enumerate(items, start=max_ino + 1):
+            kept += _cpio_newc_entry(name, mode, data, ino)
+    kept += _cpio_newc_entry("TRAILER!!!", 0, b"", 0)
+    total = align_to(max(len(kept), 4096), 512)
+    if total > 0x100000:
+        raise OfflineToolError("AuxiliaryOS initramfs exceeds the Selector's 1 MiB limit.")
+    return bytes(kept).ljust(total, b"\0")
+
+
+def ensure_direct_windows_initrd(initrd: bytes) -> bytes:
+    if AUX_AUTOBOOT_UNIT_PATH.encode() in initrd:
+        return initrd
+    return rewrite_aux_autoboot(initrd, 0)
+
+
+def effective_windows_menu(direct: Optional[bool], seconds: Optional[int]) -> Optional[int]:
+    if seconds is not None and not 0 <= seconds <= 60:
+        raise OfflineToolError("Windows menu time must be between 0 and 60 seconds.")
+    if direct is False:
+        return -1
+    return (seconds or 0) if direct or seconds is not None else None
+
+
+def pack_aux_components(k_lz4: bytes, k_raw_size: int, dtb: bytes, initrd: bytes, pogo: bytes,
+                        name: str, icon: int, accent: int, flags: int = EF_PRESENT) -> bytes:
+    k_off = PAGE
+    d_off = align_to(k_off + len(k_lz4), PAGE)
+    i_off = align_to(d_off + len(dtb), PAGE)
+    p_off = align_to(i_off + len(initrd), PAGE) if pogo else 0
+    total = align_to(p_off + len(pogo) if pogo else i_off + len(initrd), PAGE)
+    buf = bytearray(total)
+    buf[k_off:k_off + len(k_lz4)] = k_lz4
+    buf[d_off:d_off + len(dtb)] = dtb
+    buf[i_off:i_off + len(initrd)] = initrd
+    if pogo:
+        buf[p_off:p_off + len(pogo)] = pogo
+    write_uefi_pkg_header(buf, KIND_AUXOS, flags, icon, accent, name,
+                          (k_off, len(k_lz4), k_raw_size, d_off, len(dtb), i_off, len(initrd)),
+                          p_off, len(pogo))
+    return bytes(buf)
+
+
+def aux_autoboot_status(initrd: bytes) -> dict:
+    has_auto = AUX_AUTOBOOT_UNIT_PATH.encode() in initrd
+    match = re.search(rb'/etc/esysmgr/piano-autoboot-windows\.sh, "([0-9]{1,2})"\]', initrd)
+    return {"has_autoboot": has_auto, "windows_menu_seconds": int(match[1]) if has_auto and match else None}
 
 
 def _parse_auxos_img(raw: bytes) -> Tuple[bytes, bytes, bytes, bool]:
@@ -682,6 +808,21 @@ def _parse_auxos_img(raw: bytes) -> Tuple[bytes, bytes, bytes, bool]:
         raise OfflineToolError("AuxiliaryOS ramdisk is not newc cpio.")
     has_ab = b"etc/esysmgr/units/autoboot-windows.yaml" in initrd
     return kernel_raw, dtb, initrd, has_ab
+
+
+
+def legacy_aux_components(raw: bytes) -> Tuple[bytes, int, bytes, bytes, bytes]:
+    if len(raw) < PAGE + 64 or struct.unpack_from("<IIQ", raw, 16) != (1, 160, len(raw)):
+        raise OfflineToolError("Invalid PIANO-WINAUXv1 header.")
+    if hashlib.sha256(memoryview(raw)[PAGE:]).digest() != raw[112:144]:
+        raise OfflineToolError("PIANO-WINAUXv1 SHA-256 mismatch.")
+    k, kc, kr, d, ds, i, il, po, pl = struct.unpack_from("<9Q", raw, 32)
+    if not (PAGE <= k and kc >= 64 and 0x100000 <= kr <= 0x4000000 and
+            k + kc <= d and ds >= 64 and d + ds <= i and 4096 <= il <= 0x100000 and
+            i + il <= len(raw) and
+            ((po == pl == 0) or (i + il <= po and pl >= 64 and po + pl <= len(raw)))):
+        raise OfflineToolError("Invalid PIANO-WINAUXv1 component extents.")
+    return raw[k:k + kc], kr, raw[d:d + ds], raw[i:i + il], raw[po:po + pl]
 
 
 def inspect_uefi_bytes(raw: bytes, kind_hint: str = "") -> dict:
@@ -724,6 +865,20 @@ def inspect_uefi_bytes(raw: bytes, kind_hint: str = "") -> dict:
             payload_bytes=h.total_bytes,
             pogo_bytes=h.pogo_bytes,
         )
+        if h.kind == KIND_AUXOS:
+            i, il = h.params[5:]
+            res.update(aux_autoboot_status(raw[i:i + il]))
+        return res
+
+    if raw[:16] == b"PIANO-WINAUXv1\0\0":
+        try:
+            _, _, _, initrd, pogo = legacy_aux_components(raw)
+        except OfflineToolError as exc:
+            res["error"] = str(exc)
+            return res
+        res.update(valid=True, source_format="legacy_winaux", kind="auxos",
+                   suggested_name="WINDOWS", suggested_icon="windows", suggested_accent="#38bdf8",
+                   payload_bytes=len(raw), pogo_bytes=len(pogo), **aux_autoboot_status(initrd))
         return res
 
     # 2. Standalone SUNUEFI-APPv1 (app.bin)
@@ -748,7 +903,7 @@ def inspect_uefi_bytes(raw: bytes, kind_hint: str = "") -> dict:
         hver = struct.unpack_from("<I", raw, 40)[0]
         if hver in (0, 1, 2):
             try:
-                kraw, dtb, initrd, has_ab = _parse_auxos_img(raw)
+                kraw, dtb, initrd, _ = _parse_auxos_img(raw)
             except OfflineToolError as exc:
                 res["error"] = str(exc)
                 return res
@@ -759,7 +914,7 @@ def inspect_uefi_bytes(raw: bytes, kind_hint: str = "") -> dict:
                 suggested_name="WINDOWS",
                 suggested_icon="windows",
                 suggested_accent="#38bdf8",
-                has_autoboot=has_ab,
+                **aux_autoboot_status(initrd),
                 payload_bytes=len(kraw) + len(dtb) + len(initrd),
             )
             return res
@@ -840,7 +995,8 @@ def build_uefi_container(
     opt_name: Optional[str] = None,
     opt_icon: Optional[str] = None,
     opt_accent: Optional[str] = None,
-    direct_windows: bool = True,
+    direct_windows: Optional[bool] = None,
+    windows_menu_seconds: Optional[int] = None,
     base_uefi: bytes = b"",
     bootshim: bytes = b"",
     pogo_lz4: bytes = b"",
@@ -865,16 +1021,25 @@ def build_uefi_container(
         final_name = sanitize_name(info["suggested_name"], "UEFI")
 
     fmt = info["source_format"]
+    mode = effective_windows_menu(direct_windows, windows_menu_seconds)
 
     # Case 1: Native PIANO-UEFIv1 -> restamp metadata if requested
     if fmt == "piano_uefi":
         h = parse_uefi_pkg(raw)
-        buf = bytearray(raw)
-        write_uefi_pkg_header(
-            buf, h.kind, h.entry_flags, final_icon, final_accent, final_name,
-            h.params, h.pogo_rel, h.pogo_bytes,
-        )
-        out = bytes(buf)
+        if h.kind == KIND_AUXOS and mode is not None:
+            k, kc, kr, d, ds, i, il = h.params
+            initrd = rewrite_aux_autoboot(raw[i:i + il], mode)
+            out = pack_aux_components(raw[k:k + kc], kr, raw[d:d + ds], initrd,
+                                      raw[h.pogo_rel:h.pogo_rel + h.pogo_bytes],
+                                      final_name, final_icon, final_accent, h.entry_flags)
+            info.update(aux_autoboot_status(initrd))
+        else:
+            buf = bytearray(raw)
+            write_uefi_pkg_header(
+                buf, h.kind, h.entry_flags, final_icon, final_accent, final_name,
+                h.params, h.pogo_rel, h.pogo_bytes,
+            )
+            out = bytes(buf)
         return out, {
             **info,
             "name": final_name,
@@ -884,39 +1049,29 @@ def build_uefi_container(
             "sha256": sha256_hex(out),
         }
 
+    if fmt == "legacy_winaux":
+        k_lz4, k_raw_size, dtb, initrd, pogo = legacy_aux_components(raw)
+        if mode is not None:
+            initrd = rewrite_aux_autoboot(initrd, mode)
+        out = pack_aux_components(k_lz4, k_raw_size, dtb, initrd, pogo,
+                                  final_name, final_icon, final_accent)
+        return out, {
+            **info, **aux_autoboot_status(initrd),
+            "name": final_name, "icon": ICON_NAMES[final_icon],
+            "accent": f"#{final_accent:06x}", "bytes": len(out), "sha256": sha256_hex(out),
+        }
+
     # Case 2: AuxiliaryOS .img
     if fmt == "auxos_img":
         kraw, dtb, initrd, _ = _parse_auxos_img(raw)
-        if direct_windows:
-            initrd = ensure_direct_windows_initrd(initrd)
-        klz4 = lz4_frame_compress(kraw)
-        k_off = PAGE
-        d_off = align_to(k_off + len(klz4), PAGE)
-        i_off = align_to(d_off + len(dtb), PAGE)
-        if pogo_lz4:
-            p_off = align_to(i_off + len(initrd), PAGE)
-            total = align_to(p_off + len(pogo_lz4), PAGE)
-        else:
-            p_off = 0
-            total = align_to(i_off + len(initrd), PAGE)
-        buf = bytearray(total)
-        buf[k_off : k_off + len(klz4)] = klz4
-        buf[d_off : d_off + len(dtb)] = dtb
-        buf[i_off : i_off + len(initrd)] = initrd
-        if pogo_lz4:
-            buf[p_off : p_off + len(pogo_lz4)] = pogo_lz4
-        write_uefi_pkg_header(
-            buf, KIND_AUXOS, EF_PRESENT, final_icon, final_accent, final_name,
-            (k_off, len(klz4), len(kraw), d_off, len(dtb), i_off, len(initrd)),
-            p_off, len(pogo_lz4),
-        )
-        out = bytes(buf)
+        initrd = ensure_direct_windows_initrd(initrd) if mode is None else rewrite_aux_autoboot(initrd, mode)
+        out = pack_aux_components(lz4_frame_compress(kraw), len(kraw), dtb, initrd, pogo_lz4,
+                                  final_name, final_icon, final_accent)
         return out, {
-            **info,
+            **info, **aux_autoboot_status(initrd),
             "name": final_name,
             "icon": ICON_NAMES[final_icon],
             "accent": f"#{final_accent:06x}",
-            "has_autoboot": direct_windows or info["has_autoboot"],
             "bytes": len(out),
             "pogo_bytes": len(pogo_lz4),
             "sha256": sha256_hex(out),
@@ -975,8 +1130,22 @@ def build_uefi_container(
             raise OfflineToolError(
                 "Raw UEFI .fd requires 432 B bootshim.bin (provide --payload-dir or --bootshim)."
             )
-        if len(bootshim) > PAGE or bootshim[56:60] != b"ARMd" or struct.unpack_from("<Q", bootshim, 16)[0] != len(raw):
-            raise OfflineToolError("Raw UEFI .fd size does not match BootShim FD_SIZE; provide a matching shim.")
+        if len(bootshim) > PAGE:
+            raise OfflineToolError("BootShim is larger than one UEFI page.")
+        if bootshim[56:60] == b"ARMd":
+            fd_base, image_size, flags = struct.unpack_from("<QQQ", bootshim, 8)
+            # The Quad UniXNU shim uses a Linux Image header with a rounded image_size.
+            unixnu_shim = (
+                len(bootshim) == 192 and fd_base == 0 and flags == 0xA
+                and struct.unpack_from("<II", bootshim) == (0x10000601, 0x1400000F)
+                and struct.unpack_from("<I", bootshim, 0x50)[0] == 0xD2A00606
+            )
+            if unixnu_shim:
+                if len(raw) != UEFI_FD_3MB or image_size != align_to(len(bootshim) + len(raw), PAGE):
+                    raise OfflineToolError("Raw UEFI .fd size does not match the UniXNU BootShim.")
+                eflags |= EF_ZERO_X0
+            elif not fd_base or fd_base & (PAGE - 1) or image_size != len(raw):
+                raise OfflineToolError("Raw UEFI .fd size does not match BootShim FD_SIZE; provide a matching shim.")
         entry_blob = bootshim + raw
     else:
         entry_blob = raw
@@ -1281,7 +1450,12 @@ def restore_multiv2_boot(wrapped: bytes) -> Tuple[bytes, MultiV2Meta, SelectorCo
         raise OfflineToolError("RSTRv1 v3 stock restoration SHA-256 verification failed.")
 
     pogo = b""
-    if meta.pogo_fw_off and meta.pogo_fw_bytes and meta.pogo_fw_off + meta.pogo_fw_bytes <= kbytes:
+    pogo_in_entry = any(
+        e.payload_off <= meta.pogo_fw_off < e.payload_off + e.payload_bytes
+        for e in meta.entries[1:]
+    )
+    if (not pogo_in_entry and meta.pogo_fw_off and meta.pogo_fw_bytes and
+            meta.pogo_fw_off + meta.pogo_fw_bytes <= kbytes):
         pogo = bytes(k[meta.pogo_fw_off : meta.pogo_fw_off + meta.pogo_fw_bytes])
 
     req_koff = align_to(orig_span, PAGE)
@@ -1485,7 +1659,7 @@ def build_multiv2_boot(
         cur = align_to(cur + len(le.data), PAGE)
 
     append_fallback_pogo = False
-    if not pogo_bytes and len(core.fallback_pogo) >= 64:
+    if len(core.fallback_pogo) >= 64:
         pogo_off = cur
         pogo_bytes = len(core.fallback_pogo)
         append_fallback_pogo = True
@@ -1611,6 +1785,33 @@ def resolve_payload_dir(opt_dir: Optional[str]) -> Optional[Path]:
     return None
 
 
+def load_payload_asset(pdir: Path, filename: str, size_key: str, sha_key: str) -> bytes:
+    pol_path = pdir / "policy.json"
+    asset_path = pdir / filename
+    pol = json.loads(pol_path.read_text(encoding="utf-8"))
+    if not asset_path.is_file():
+        if size_key in pol or sha_key in pol:
+            raise OfflineToolError(f"{filename} is missing but declared in policy.json.")
+        return b""
+    if size_key not in pol and sha_key not in pol:
+        return asset_path.read_bytes()
+    if size_key not in pol or sha_key not in pol:
+        raise OfflineToolError(f"Incomplete {filename} metadata in policy.json.")
+    asset = asset_path.read_bytes()
+    try:
+        valid = (len(asset) == int(pol[size_key]) and
+                 sha256_bytes(asset).hex() == str(pol[sha_key]).lower())
+    except (KeyError, TypeError, ValueError) as exc:
+        raise OfflineToolError(f"Invalid {filename} metadata in policy.json.") from exc
+    if not valid:
+        raise OfflineToolError(f"{filename} SHA-256/size mismatch vs policy.json.")
+    return asset
+
+
+def load_payload_pogo(pdir: Path) -> bytes:
+    return load_payload_asset(pdir, "pogo_fw.lz4", "pogo_fw_bytes", "pogo_fw_sha256")
+
+
 def load_selector_core_from_dir(pdir: Path) -> SelectorCore:
     pol_path = pdir / "policy.json"
     sel_path = pdir / "selector.bin"
@@ -1629,32 +1830,24 @@ def load_selector_core_from_dir(pdir: Path) -> SelectorCore:
     sel_sha = sha256_bytes(sel)
     if sel_sha.hex() != expect_sha:
         raise OfflineToolError("selector.bin SHA-256 mismatch vs policy.json.")
-    pogo = (pdir / "pogo_fw.lz4").read_bytes() if (pdir / "pogo_fw.lz4").is_file() else b""
+    load_payload_asset(pdir, "bootshim.bin", "bootshim_bytes", "bootshim_sha256")
+    pogo = load_payload_pogo(pdir)
     return SelectorCore(sel, sel_mem, sel_meta_off, sel_sha, pogo)
 
 
-def find_default_pogo(pdir: Optional[Path], existing_entries: Sequence[LoadedEntry] = ()) -> bytes:
-    for le in existing_entries:
-        if le.hdr.pogo_bytes:
-            return le.data[le.hdr.pogo_rel : le.hdr.pogo_rel + le.hdr.pogo_bytes]
+def apply_payload_pogo(core: SelectorCore, pdir: Optional[Path]) -> SelectorCore:
     if pdir:
-        for fn in ("windows.uefi", "linux.uefi", "macos.uefi"):
-            fp = pdir / fn
-            if fp.is_file():
-                p = extract_pogo_from_uefi(fp.read_bytes())
-                if p:
-                    return p
-        pf = pdir / "pogo_fw.lz4"
-        if pf.is_file():
-            return pf.read_bytes()
-    return b""
+        pogo = load_payload_pogo(pdir)
+        if pogo:
+            core.fallback_pogo = pogo
+    return core
 
 
 def find_bootshim(opt_bootshim: Optional[str], pdir: Optional[Path]) -> bytes:
     if opt_bootshim:
         return ensure_regular_input_file(opt_bootshim, PAGE).read_bytes()
     if pdir and (pdir / "bootshim.bin").is_file():
-        return (pdir / "bootshim.bin").read_bytes()
+        return load_payload_asset(pdir, "bootshim.bin", "bootshim_bytes", "bootshim_sha256")
     return b""
 
 
@@ -1676,7 +1869,8 @@ def load_entry_from_file_or_builtin(
     opt_icon: Optional[str] = None,
     opt_accent: Optional[str] = None,
     kind_hint: str = "",
-    direct_windows: bool = True,
+    direct_windows: Optional[bool] = None,
+    windows_menu_seconds: Optional[int] = None,
     base_uefi: bytes = b"",
     bootshim: bytes = b"",
     pogo_lz4: bytes = b"",
@@ -1704,7 +1898,7 @@ def load_entry_from_file_or_builtin(
         opt_name=opt_name,
         opt_icon=opt_icon,
         opt_accent=opt_accent,
-        direct_windows=direct_windows,
+        direct_windows=direct_windows, windows_menu_seconds=windows_menu_seconds,
         base_uefi=base_uefi,
         bootshim=bootshim,
         pogo_lz4=pogo_lz4,
@@ -1816,6 +2010,8 @@ def inspect_boot_image(data: bytes, pdir: Optional[Path] = None) -> dict:
                 "hidden": is_hid,
                 "payload_bytes": e.payload_bytes,
                 "sha256": sha,
+                **(aux_autoboot_status(k[e.params[5]:e.params[5] + e.params[6]].tobytes())
+                   if e.kind == KIND_AUXOS else {}),
             })
         boot_used = PAGE + meta.container_bytes + si.sections_bytes + (AVB_RESERVE_BYTES if si.avb.present else 0)
         same_selector = False
@@ -1934,6 +2130,12 @@ def _print_result(obj: dict, as_json: bool, title: str = "") -> None:
                 hid = " [HIDDEN]" if e["hidden"] else ""
                 sz = "stock in-place" if e["id"] == 0 else fmt_size(e["payload_bytes"])
                 print(f"  [{e['id']}] {e['name']:<15}  kind={e['kind']:<12} icon={e['icon']:<7} size={sz}{hid}")
+                if e["kind"] == "auxos":
+                    seconds = e["windows_menu_seconds"]
+                    direct = ("off" if not e["has_autoboot"] else
+                              "existing startup service" if seconds is None else
+                              "menu hidden" if seconds == 0 else f"{seconds}s menu")
+                    print(f"      Windows direct boot: {direct}")
         if obj.get("stock_sha256"):
             print(f"Stock SHA256 : {obj['stock_sha256']}")
         if obj.get("image_sha256"):
@@ -2017,7 +2219,6 @@ def cmd_install(args: argparse.Namespace) -> int:
     if len(specs) > MAX_ENTRIES - 1:
         raise OfflineToolError(f"At most {MAX_ENTRIES - 1} secondary entries allowed (got {len(specs)}).")
 
-    pogo = find_default_pogo(pdir)
     shim = find_bootshim(args.bootshim, pdir)
     base_sun = find_base_sunuefi(args.base_uefi, pdir)
     loaded: List[LoadedEntry] = []
@@ -2025,8 +2226,9 @@ def cmd_install(args: argparse.Namespace) -> int:
         loaded.append(
             load_entry_from_file_or_builtin(
                 sp, pdir=pdir, opt_name=nm, opt_icon=ic, opt_accent=ac,
-                direct_windows=(args.direct_windows != 0),
-                base_uefi=base_sun, bootshim=shim, pogo_lz4=pogo,
+                direct_windows=None if args.direct_windows is None else bool(args.direct_windows),
+                windows_menu_seconds=args.windows_menu_seconds,
+                base_uefi=base_sun, bootshim=shim,
             )
         )
 
@@ -2064,13 +2266,13 @@ def cmd_add(args: argparse.Namespace) -> int:
     if not core:
         raise OfflineToolError("Input is not wrapped yet and no --payload-dir found for selector.bin.")
 
-    pogo = find_default_pogo(pdir, entries)
     shim = find_bootshim(args.bootshim, pdir)
     base_sun = find_base_sunuefi(args.base_uefi, pdir)
     new_le = load_entry_from_file_or_builtin(
         args.file, pdir=pdir, opt_name=args.name, opt_icon=args.icon, opt_accent=args.accent,
-        kind_hint=args.kind_hint or "", direct_windows=(args.direct_windows != 0),
-        base_uefi=base_sun, bootshim=shim, pogo_lz4=pogo,
+        kind_hint=args.kind_hint or "", direct_windows=None if args.direct_windows is None else bool(args.direct_windows),
+        windows_menu_seconds=args.windows_menu_seconds,
+        base_uefi=base_sun, bootshim=shim,
     )
     entries.append(new_le)
     packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=prev_t, init_hidden=prev_h)
@@ -2114,6 +2316,7 @@ def cmd_remove(args: argparse.Namespace) -> int:
             new_h |= (1 << new_i)
 
     core = load_selector_core_from_dir(pdir) if (pdir and args.update_selector) else embedded_core
+    core = apply_payload_pogo(core, pdir)
     packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=new_t, init_hidden=new_h)
     write_file_verified(out, packed)
     res = inspect_boot_image(packed, pdir)
@@ -2127,7 +2330,8 @@ def cmd_remove(args: argparse.Namespace) -> int:
 def cmd_upgrade(args: argparse.Namespace) -> int:
     inp = ensure_regular_input_file(args.input, BOOT_BYTES)
     out = ensure_safe_output_path(args.output, [inp])
-    pdir = resolve_payload_dir(args.payload_dir)
+    settings_only = args.cmd == "windows-direct"
+    pdir = None if settings_only else resolve_payload_dir(args.payload_dir)
     data = inp.read_bytes()
     stock, meta, embedded_core, req_off = restore_multiv2_boot(data)
     entries = extract_loaded_entries_from_boot(data, meta)
@@ -2138,25 +2342,34 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
     if req_off >= 0:
         _, prev_t, prev_h, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16])
 
-    pogo = find_default_pogo(pdir, entries)
     shim = find_bootshim(args.bootshim, pdir)
     base_sun = find_base_sunuefi(args.base_uefi, pdir, fallback_entry=old)
     hint = ICON_NAMES[old.icon] if old.icon in (ICON_LINUX, ICON_MACOS, ICON_WINDOWS) else ""
-    new_le = load_entry_from_file_or_builtin(
-        args.file, pdir=pdir,
-        opt_name=old.name, opt_icon=ICON_NAMES[old.icon], opt_accent=f"{old.accent:06X}",
-        kind_hint=hint, direct_windows=(args.direct_windows != 0),
-        base_uefi=base_sun, bootshim=shim, pogo_lz4=pogo,
-    )
+    if settings_only:
+        if old.hdr.kind != KIND_AUXOS:
+            raise OfflineToolError("Choose an AuxiliaryOS entry.")
+        blob, _ = build_uefi_container(
+            old.data, direct_windows=bool(args.direct_windows), windows_menu_seconds=args.windows_menu_seconds)
+        new_le = LoadedEntry(blob, parse_uefi_pkg(blob), old.name, old.icon, old.accent)
+    else:
+        new_le = load_entry_from_file_or_builtin(
+            args.file, pdir=pdir,
+            opt_name=old.name, opt_icon=ICON_NAMES[old.icon], opt_accent=f"{old.accent:06X}",
+            kind_hint=hint, direct_windows=None if args.direct_windows is None else bool(args.direct_windows),
+            windows_menu_seconds=args.windows_menu_seconds,
+            base_uefi=base_sun, bootshim=shim,
+        )
     entries[idx] = new_le
     core = load_selector_core_from_dir(pdir) if (pdir and args.update_selector) else embedded_core
+    core = apply_payload_pogo(core, pdir)
     packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=prev_t, init_hidden=prev_h)
     write_file_verified(out, packed)
     res = inspect_boot_image(packed, pdir)
-    res["operation"] = "upgrade"
+    res["operation"] = args.cmd
     res["upgraded_entry"] = old.name
     res["output"] = str(out)
-    _print_result(res, args.json, f"Upgraded Entry '{old.name}'")
+    verb = "Updated direct boot for" if settings_only else "Upgraded entry"
+    _print_result(res, args.json, f"{verb} '{old.name}'")
     return 0
 
 
@@ -2187,7 +2400,8 @@ def cmd_rename(args: argparse.Namespace) -> int:
     if req_off >= 0:
         _, prev_t, prev_h, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16])
 
-    packed, _, _ = build_multiv2_boot(stock, embedded_core, entries, init_target=prev_t, init_hidden=prev_h)
+    core = apply_payload_pogo(embedded_core, pdir)
+    packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=prev_t, init_hidden=prev_h)
     write_file_verified(out, packed)
     res = inspect_boot_image(packed, pdir)
     res["operation"] = "rename"
@@ -2246,7 +2460,9 @@ def cmd_pack_uefi(args: argparse.Namespace) -> int:
     inp = ensure_regular_input_file(args.file, 128 * 1024 * 1024)
     out = ensure_safe_output_path(args.output, [inp])
     pdir = resolve_payload_dir(args.payload_dir)
-    pogo = extract_pogo_from_uefi(ensure_regular_input_file(args.pogo_from).read_bytes()) if args.pogo_from else find_default_pogo(pdir)
+    if pdir:
+        load_payload_pogo(pdir)
+    pogo = extract_pogo_from_uefi(ensure_regular_input_file(args.pogo_from).read_bytes()) if args.pogo_from else b""
     shim = find_bootshim(args.bootshim, pdir)
     base_sun = find_base_sunuefi(args.base_uefi, pdir)
     uefi_bytes, meta = build_uefi_container(
@@ -2255,7 +2471,8 @@ def cmd_pack_uefi(args: argparse.Namespace) -> int:
         opt_name=args.name,
         opt_icon=args.icon,
         opt_accent=args.accent,
-        direct_windows=(args.direct_windows != 0),
+        direct_windows=None if args.direct_windows is None else bool(args.direct_windows),
+        windows_menu_seconds=args.windows_menu_seconds,
         base_uefi=base_sun,
         bootshim=shim,
         pogo_lz4=pogo,
@@ -2328,7 +2545,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--hidden-mask", help="Initial hidden bitmask (e.g. 0x4)")
     s.add_argument("--hide", action="append", help="Hide secondary entry (by index 1..5 or name; repeatable)")
     s.add_argument("--show", action="append", help="Show secondary entry (by index 1..5 or name; repeatable)")
-    s.add_argument("--direct-windows", type=int, choices=(0, 1), default=1, help="Inject autoboot-windows into raw AuxOS .img (default 1)")
+    s.add_argument("--direct-windows", type=int, choices=(0, 1), help="Set Windows direct boot for AuxiliaryOS")
+    s.add_argument("--windows-menu-seconds", type=int, choices=range(61), metavar="0..60")
     s.add_argument("--base-uefi", help="Base SunUEFI .uefi for partial app.bin/fd.bin entries")
     s.add_argument("--bootshim", help="432 B bootshim.bin for standalone raw UEFI .fd entries")
     s.add_argument("--json", action="store_true")
@@ -2343,7 +2561,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--icon", choices=("linux", "macos", "windows", "uefi"), help="Card icon style")
     s.add_argument("--accent", help="Accent color RGB hex (e.g. A855F7)")
     s.add_argument("--kind-hint", choices=("linux", "macos", "windows", "uefi"))
-    s.add_argument("--direct-windows", type=int, choices=(0, 1), default=1)
+    s.add_argument("--direct-windows", type=int, choices=(0, 1), help="Set Windows direct boot for AuxiliaryOS")
+    s.add_argument("--windows-menu-seconds", type=int, choices=range(61), metavar="0..60")
     s.add_argument("--base-uefi", help="Base SunUEFI .uefi if importing partial app.bin/fd.bin")
     s.add_argument("--bootshim", help="432 B bootshim.bin if importing raw .fd")
     s.add_argument("--payload-dir", help="Payload dir (auto-detected if omitted)")
@@ -2366,13 +2585,24 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-o", "--output", required=True)
     s.add_argument("-e", "--entry", required=True, help="Entry index (1..5) or name to upgrade")
     s.add_argument("-f", "--file", required=True, help="New .uefi / AuxOS .img / SunUEFI / UniXNU / .fd file")
-    s.add_argument("--direct-windows", type=int, choices=(0, 1), default=1)
+    s.add_argument("--direct-windows", type=int, choices=(0, 1), help="Set Windows direct boot for AuxiliaryOS")
+    s.add_argument("--windows-menu-seconds", type=int, choices=range(61), metavar="0..60")
     s.add_argument("--base-uefi")
     s.add_argument("--bootshim")
     s.add_argument("--payload-dir")
     s.add_argument("--update-selector", action="store_true")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_upgrade)
+
+    s = sub.add_parser("windows-direct", help="Change the direct-boot policy of an existing AuxiliaryOS entry")
+    s.add_argument("-i", "--input", required=True)
+    s.add_argument("-o", "--output", required=True)
+    s.add_argument("-e", "--entry", required=True)
+    s.add_argument("--direct-windows", type=int, choices=(0, 1), required=True)
+    s.add_argument("--windows-menu-seconds", type=int, choices=range(61), metavar="0..60")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_upgrade, payload_dir=None, update_selector=False, bootshim=None, base_uefi=None)
+
 
     # rename
     s = sub.add_parser("rename", help="Rename or restyle (icon/accent) an existing secondary entry")
@@ -2419,7 +2649,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--icon", choices=("linux", "macos", "windows", "uefi"))
     s.add_argument("--accent")
     s.add_argument("--kind-hint", choices=("linux", "macos", "windows", "uefi"))
-    s.add_argument("--direct-windows", type=int, choices=(0, 1), default=1)
+    s.add_argument("--direct-windows", type=int, choices=(0, 1), help="Set Windows direct boot for AuxiliaryOS")
+    s.add_argument("--windows-menu-seconds", type=int, choices=range(61), metavar="0..60")
     s.add_argument("--base-uefi")
     s.add_argument("--bootshim")
     s.add_argument("--pogo-from")

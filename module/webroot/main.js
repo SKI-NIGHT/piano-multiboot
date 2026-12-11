@@ -50,7 +50,14 @@ const I18N = {
     nameErrReserved: '名称 ANDROID 已保留给默认 Android 系统',
     nameErrDup: '已存在同名条目「{name}」，请换一个名称',
     entryIconLbl: '图标样式',
-    directWinOpt: '选 Windows 后自动直进系统',
+    directWinOpt: '自动启动 Windows',
+    directWinSeconds: 'AuxiliaryOS 菜单显示秒数',
+    directWinHint: '0 秒隐藏 AuxiliaryOS 菜单。关闭直启后保留原有菜单。',
+    directWinInvalid: '请输入 0 到 60 之间的整数。',
+    directWinSettings: 'Windows 直启设置',
+    directWinSaved: 'Windows 直启设置已保存',
+    directWinLiveOnly: '当前 BOOT 已更新。模块缓存没有相同条目，重新安装多系统时请检查条目。',
+    directWinSave: '保存直启设置',
     confirmAddBtn: '写入并添加到 BOOT',
     confirmAddStagedBtn: '加入待安装列表',
     upgModalTitle: '升级条目 · {name}',
@@ -192,7 +199,14 @@ const I18N = {
     nameErrReserved: '"ANDROID" is reserved for Entry 0',
     nameErrDup: 'Entry "{name}" already exists',
     entryIconLbl: 'Icon Style',
-    directWinOpt: 'Auto-boot Windows on selection',
+    directWinOpt: 'Start Windows automatically',
+    directWinSeconds: 'AuxiliaryOS menu duration in seconds',
+    directWinHint: 'Use 0 to hide the AuxiliaryOS menu. Turning off direct boot keeps the original menu.',
+    directWinInvalid: 'Enter a whole number from 0 to 60.',
+    directWinSettings: 'Windows direct boot settings',
+    directWinSaved: 'Windows direct boot settings saved',
+    directWinLiveOnly: 'Current BOOT updated. No matching cached entry was found. Check your entries before reinstalling.',
+    directWinSave: 'Save direct boot settings',
     confirmAddBtn: 'Import & Write to BOOT',
     confirmAddStagedBtn: 'Add to Install Queue',
     upgModalTitle: 'Upgrade Entry · {name}',
@@ -412,14 +426,18 @@ function mergedEntries(st) {
   if (!st) return [];
   const live = installedEntries(st);
   const cfgs = Array.isArray(st.config_entries) ? st.config_entries : [];
+  const builtins = new Set((st.available_builtins || []).map((b) => b.key));
+  const hasBuiltin = (cfg) => !!cfg && builtins.has(cfg.key);
   if (st.wrapped && live.length > 0) {
+    // An offline BOOT can have a different entry order and different files.
+    const configMatches = !st.partial && st.same_core === true;
     return live.map((e) => {
-      const cfg = e.id > 0 ? cfgs.find((c) => c.id === e.id) : null;
+      const cfg = configMatches && e.id > 0 ? cfgs.find((c) => c.id === e.id && c.name === e.name) : null;
       return Object.assign({}, e, {
         key: cfg ? cfg.key : (e.id === 0 ? 'android' : 'e' + e.id),
         is_custom: cfg ? !!cfg.is_custom : false,
-        has_builtin: cfg ? !!cfg.has_builtin : false,
-        source_label: cfg ? cfg.source_label : 'builtin',
+        has_builtin: hasBuiltin(cfg),
+        source_label: cfg && cfg.is_custom ? cfg.source_label : '',
         staged: false,
       });
     });
@@ -428,13 +446,18 @@ function mergedEntries(st) {
   const out = [{ id: 0, key: 'android', name: 'ANDROID', kind: 'android', icon: 'android', accent: '#3ddc84', hidden: false, payload_bytes: 0, staged: false }];
   cfgs.forEach((c) => {
     out.push({
-      id: c.id, key: c.key, name: c.name, kind: 'uefi_raw', icon: c.icon, accent: c.accent,
+      id: c.id, key: c.key, name: c.name, kind: c.kind || 'uefi_raw', icon: c.icon, accent: c.accent,
       hidden: false, payload_bytes: c.bytes || 0,
-      is_custom: !!c.is_custom, has_builtin: !!c.has_builtin, source_label: c.source_label || 'builtin',
+      is_custom: !!c.is_custom, has_builtin: hasBuiltin(c), source_label: c.is_custom ? c.source_label : '',
       staged: true,
     });
   });
   return out;
+}
+
+function entrySourceText(entry) {
+  if (entry.is_custom) return entry.source_label || '';
+  return entry.has_builtin ? t('builtinTag') : '';
 }
 
 function renderBootModes(st) {
@@ -543,8 +566,8 @@ function renderEntriesList(st, entries, canMutate, canSwitch) {
     if (e.id === 0) {
       meta.textContent = t('androidFixedDesc');
     } else {
-      const srcTxt = (!e.is_custom || e.source_label === 'builtin') ? t('builtinTag') : e.source_label;
-      meta.textContent = fmtSize(e.payload_bytes) + ' · ' + srcTxt;
+      const srcTxt = entrySourceText(e);
+      meta.textContent = [fmtSize(e.payload_bytes), srcTxt].filter(Boolean).join(' · ');
     }
     info.appendChild(meta);
     row.appendChild(info);
@@ -563,6 +586,18 @@ function renderEntriesList(st, entries, canMutate, canSwitch) {
         bVis.disabled = !canSwitch;
         bVis.addEventListener('click', () => toggleEntryHidden(e));
         acts.appendChild(bVis);
+      }
+
+      if (e.kind === 'auxos') {
+        const bDirect = document.createElement('button');
+        bDirect.type = 'button';
+        bDirect.className = 'act-btn';
+        bDirect.title = t('directWinSettings');
+        bDirect.setAttribute('aria-label', t('directWinSettings'));
+        bDirect.textContent = '⚙';
+        bDirect.disabled = !canMutate;
+        bDirect.addEventListener('click', () => openWindowsDirectSettings(e));
+        acts.appendChild(bDirect);
       }
 
       /* 2. Upgrade UEFI */
@@ -896,7 +931,8 @@ function applyHeavyDelta(res, action) {
   }
   if (res.wrapped) {
     curStatus.wrapped = true;
-    curStatus.same_core = true;
+    if (action !== 'windows-direct-entry') curStatus.same_core = true;
+    else if (res.config_synced === false) curStatus.same_core = false;
     if (curStatus.ota_state === 'not_installed' || curStatus.ota_state === 'post_reboot_ota' || curStatus.ota_state === 'migrate_multiboot') {
       curStatus.ota_state = 'none';
     }
@@ -974,6 +1010,7 @@ async function runBootOp({ title, okMsg, action, args = [], skipRefresh = false 
         const res = p.result || {};
         progRunning = false;
         const deltaComplete = applyHeavyDelta(res, action);
+        if (res && res.config_synced === false) okMsg = t('directWinLiveOnly');
         const summary = summarizeBootResult(res, okMsg);
         renderOpLogLines(lastLines, { kind: 'ok', msg: '✓ ' + summary });
         setProgVisual('ok', 100, okMsg);
@@ -1059,6 +1096,27 @@ function updateAddNameValidation() {
   return v;
 }
 
+function renderDirectOptions(prefix, info, defaultEnabled) {
+  const isAux = info && info.kind === 'auxos';
+  const checkbox = $(prefix + '-chk-dw');
+  const seconds = $(prefix + '-dw-seconds');
+  $(prefix + '-row-dw').classList.toggle('hidden', !isAux);
+  checkbox.checked = !!(isAux && (info.has_autoboot || defaultEnabled));
+  seconds.value = String(info && info.windows_menu_seconds >= 0 ? info.windows_menu_seconds : 0);
+  seconds.disabled = !checkbox.checked;
+}
+
+function directOptions(prefix) {
+  const enabled = $(prefix + '-chk-dw').checked;
+  const input = $(prefix + '-dw-seconds');
+  if (enabled && (!input.validity.valid || !input.value || !Number.isInteger(input.valueAsNumber))) {
+    showToast(t('directWinInvalid'), 'err');
+    input.focus();
+    return null;
+  }
+  return [enabled ? '1' : '0', enabled ? String(input.valueAsNumber) : '0'];
+}
+
 function resetAddForm() {
   addFile = null;
   $('add-staged').className = 'aux-staged hidden';
@@ -1125,7 +1183,7 @@ async function onAddFilePicked(path, name) {
       $('add-staged-result').textContent = t('validPrefix') + desc;
       $('inp-entry-name').value = uniqueSuggestedName(r.suggested_name || 'UEFI');
       setAddIcon(r.suggested_icon || 'uefi');
-      $('add-row-dw').classList.toggle('hidden', r.kind !== 'auxos');
+      renderDirectOptions('add', r, r.source_format === 'auxos_img');
       $('add-form').classList.remove('hidden');
       updateAddNameValidation();
     } else {
@@ -1145,6 +1203,34 @@ function startUpgradeEntry(entry) {
   upgTarget = { id: entry.id, name: entry.name, icon: entry.icon, path: '', fileName: '', info: null };
   $('picker-title').textContent = t('pickerTitle') + ' · ' + entry.name;
   openPicker('/sdcard/Download', onUpgradeFilePicked);
+}
+
+async function openWindowsDirectSettings(entry) {
+  const target = { id: entry.id, name: entry.name, icon: entry.icon, settings: true, info: null };
+  upgTarget = target;
+  $('upg-title').textContent = t('directWinSettings');
+  $('upg-hint').textContent = t('directWinHint');
+  $('btn-confirm-upg').textContent = t('directWinSave');
+  $('upg-staged-name').textContent = entry.name;
+  $('upg-staged').className = 'aux-staged';
+  $('upg-staged-result').textContent = t('reading');
+  $('upg-controls').classList.add('hidden');
+  $('upg-row-dw').classList.add('hidden');
+  $('upgrade-modal').classList.remove('hidden');
+  try {
+    const info = await execAction('windows-direct-info', String(entry.id));
+    if (upgTarget !== target) return;
+    if (!info || info.kind !== 'auxos') throw new Error(t('failed'));
+    target.info = info;
+    $('upg-staged').className = 'aux-staged ok';
+    $('upg-staged-result').textContent = '';
+    renderDirectOptions('upg', info, false);
+    $('upg-controls').classList.remove('hidden');
+  } catch (e) {
+    if (upgTarget !== target) return;
+    $('upg-staged').className = 'aux-staged err';
+    $('upg-staged-result').textContent = e.message || t('failed');
+  }
 }
 
 function closeUpgradeModal() {
@@ -1177,7 +1263,7 @@ async function onUpgradeFilePicked(path, fileName) {
       let desc = (r.source_format || r.kind) + ' · ' + fmtSize(r.file_bytes);
       if (r.needs_bootshim) desc += t('bootshimNote');
       $('upg-staged-result').textContent = t('validPrefix') + desc;
-      $('upg-row-dw').classList.toggle('hidden', r.kind !== 'auxos');
+      renderDirectOptions('upg', r, r.source_format === 'auxos_img');
       $('upg-controls').classList.remove('hidden');
     } else {
       $('upg-staged').className = 'aux-staged err';
@@ -1414,6 +1500,11 @@ document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('#icon-choices .ichip').forEach((b) => {
     b.addEventListener('click', () => setAddIcon(b.getAttribute('data-icon')));
   });
+  ['add', 'upg'].forEach((prefix) => {
+    $(prefix + '-chk-dw').addEventListener('change', (ev) => {
+      $(prefix + '-dw-seconds').disabled = !ev.target.checked;
+    });
+  });
   $('btn-confirm-add').addEventListener('click', async () => {
     if (!addFile) return;
     const v = updateAddNameValidation();
@@ -1421,18 +1512,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const nm = v.value;
     const ic = addSelectedIcon || 'uefi';
     const acc = ICON_ACCENT[ic] || 'A855F7';
-    const dw = $('add-chk-dw').checked ? '1' : '0';
+    const options = directOptions('add');
+    if (!options) return;
     const fp = addFile.path;
     closeAddModal();
     if (curStatus && !curStatus.wrapped) {
-      await runStagedOp('add-entry', [fp, nm, ic, acc, dw], t('stagedAddedOk'));
+      await runStagedOp('add-entry', [fp, nm, ic, acc, ...options], t('stagedAddedOk'));
       return;
     }
     await runBootOp({
       title: t('progOpAdd') + ' · ' + nm,
       okMsg: t('addedOk'),
       action: 'add-entry',
-      args: [fp, nm, ic, acc, dw],
+      args: [fp, nm, ic, acc, ...options],
     });
   });
 
@@ -1444,17 +1536,21 @@ document.addEventListener('DOMContentLoaded', () => {
     const id = String(upgTarget.id);
     const nm = upgTarget.name;
     const fp = upgTarget.path;
-    const dw = $('upg-chk-dw').checked ? '1' : '0';
+    const options = directOptions('upg');
+    if (!options) return;
+    const settings = !!upgTarget.settings;
+    const action = settings ? 'windows-direct-entry' : 'upgrade-entry';
+    const args = settings ? [id, ...options] : [id, fp, ...options];
     closeUpgradeModal();
     if (curStatus && !curStatus.wrapped) {
-      await runStagedOp('upgrade-entry', [id, fp, dw], t('stagedUpgradedOk'));
+      await runStagedOp(action, args, t(settings ? 'directWinSaved' : 'stagedUpgradedOk'));
       return;
     }
     await runBootOp({
-      title: t('progOpUpg') + ' · ' + nm,
-      okMsg: t('upgradedOk'),
-      action: 'upgrade-entry',
-      args: [id, fp, dw],
+      title: t(settings ? 'directWinSettings' : 'progOpUpg') + ' · ' + nm,
+      okMsg: t(settings ? 'directWinSaved' : 'upgradedOk'),
+      action,
+      args,
     });
   });
 

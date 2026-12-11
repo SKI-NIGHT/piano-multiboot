@@ -544,6 +544,7 @@ struct multiv2_inspect {
   PIANO_MULTI_META meta;
   uint8_t sel_sha[32];
   uint8_t bundle_sha[32];
+  uint64_t sel_bytes, sel_mem, sel_meta_off;
   uint8_t entry_sha[PIANO_MAX_ENTRIES][32];
   unsigned char req_pages[2 * PAGE];
   int has_req;
@@ -607,6 +608,9 @@ static struct blob restore_multiv2_boot(const unsigned char *wrapped, struct mul
   if (mi) {
     memset(mi, 0, sizeof(*mi));
     mi->meta = *m;
+    mi->sel_bytes = sel_bytes;
+    mi->sel_mem = sel_mem;
+    mi->sel_meta_off = meta_off;
     memcpy(mi->sel_sha, h, 32);
     memcpy(mi->bundle_sha, c + 192, 32);
     for (uint32_t i = 1; i < m->EntryCount; ++i) {
@@ -746,6 +750,51 @@ static void compute_bundle_sha_v2(struct payload_bundle_v2 *pb) {
   piano_sha256(buf, pos, pb->bundle_sha);
 }
 
+static struct blob copy_boot_blob(const unsigned char *image, uint64_t off, uint64_t bytes) {
+  uint64_t kbytes = le32(image + 8);
+  require(off <= kbytes && bytes <= kbytes - off && bytes, "invalid wrapped BOOT payload extent");
+  struct blob out = {malloc((size_t)bytes), (size_t)bytes};
+  require(out.data != NULL, "out of memory");
+  memcpy(out.data, image + PAGE + off, out.size);
+  return out;
+}
+
+static struct payload_bundle_v2 bundle_from_boot(const unsigned char *image,
+                                                  const struct multiv2_inspect *mi) {
+  struct payload_bundle_v2 pb = {0};
+  const PIANO_MULTI_META *m = &mi->meta;
+  pb.selector = copy_boot_blob(image, m->SelectorOffset, mi->sel_bytes);
+  pb.sel_mem = mi->sel_mem;
+  pb.sel_meta_off = mi->sel_meta_off;
+  memset(pb.selector.data + pb.sel_meta_off, 0, META_SIZE);
+  memcpy(pb.sel_sha, mi->sel_sha, 32);
+  pb.sec_count = m->EntryCount - 1;
+  int pogo_embedded = 0, seen_embedded = 0;
+  for (uint32_t i = 0; i < pb.sec_count; ++i) {
+    const PIANO_BOOT_ENTRY *e = &m->Entries[i + 1];
+    struct loaded_entry *le = &pb.sec[i];
+    le->data = copy_boot_blob(image, e->PayloadOff, e->PayloadBytes);
+    char err[256];
+    require(!parse_uefi_pkg(le->data.data, le->data.size, &le->hdr, err, sizeof(err)),
+            "invalid existing UEFI entry");
+    require(e->EntryId == i + 1 && e->Kind == le->hdr.kind &&
+            e->PayloadBytes == le->hdr.total_bytes, "existing entry metadata mismatch");
+    memcpy(le->name, e->Name, sizeof(le->name));
+    le->icon = e->IconKind;
+    le->accent = e->AccentRgb;
+    if (!seen_embedded && le->hdr.pogo_bytes) {
+      seen_embedded = 1;
+      pogo_embedded = e->PayloadOff + le->hdr.pogo_rel == m->PogoFwOff &&
+                      le->hdr.pogo_bytes == m->PogoFwBytes;
+    }
+  }
+  if (m->PogoFwBytes && !pogo_embedded)
+    pb.fallback_pogo = copy_boot_blob(image, m->PogoFwOff, m->PogoFwBytes);
+  compute_bundle_sha_v2(&pb);
+  require(!memcmp(pb.bundle_sha, mi->bundle_sha, 32), "existing BOOT bundle failed verification");
+  return pb;
+}
+
 static void parse_entry_spec_str(const char *str, struct entry_spec *out) {
   memset(out, 0, sizeof(*out));
   /* Accept either "PATH", "NAME|ICON|ACCENT|PATH", or "KEY|NAME|ICON|ACCENT|PATH" */
@@ -831,6 +880,31 @@ static struct payload_bundle_v2 load_payloads_v2(const char *dir,
     require(pb.selector.data[pb.sel_meta_off + i] == 0, "selector.bin metadata slot is non-zero");
   piano_sha256(pb.selector.data, pb.selector.size, pb.sel_sha);
   require(!memcmp(pb.sel_sha, expect_sel, 32), "selector.bin SHA-256 mismatch vs policy.json");
+
+  static const struct { const char *file, *bytes_key, *sha_key; size_t max_bytes; } assets[] = {
+    { "pogo_fw.lz4", "pogo_fw_bytes", "pogo_fw_sha256", 128u * 1024u },
+    { "bootshim.bin", "bootshim_bytes", "bootshim_sha256", PAGE },
+  };
+  for (size_t i = 0; i < sizeof(assets) / sizeof(assets[0]); ++i) {
+    char expect_hex[65] = {0};
+    uint64_t expect_bytes = 0;
+    int has_bytes = !json_get_u64(pol_txt, assets[i].bytes_key, &expect_bytes);
+    int has_sha = !json_get_str(pol_txt, assets[i].sha_key, expect_hex, sizeof(expect_hex));
+    snprintf(path, sizeof(path), "%s/%s", dir, assets[i].file);
+    if (!file_exists(path)) {
+      require(!has_bytes && !has_sha, assets[i].file);
+      continue;
+    }
+    if (!has_bytes && !has_sha) continue;
+    require(has_bytes && has_sha, assets[i].sha_key);
+    struct blob asset = read_file_exact(path, assets[i].max_bytes);
+    uint8_t want[32], got[32];
+    require(asset.size == expect_bytes && !parse_hex(expect_hex, want, sizeof(want)),
+            assets[i].bytes_key);
+    piano_sha256(asset.data, asset.size, got);
+    require(!memcmp(want, got, sizeof(want)), assets[i].sha_key);
+    free(asset.data);
+  }
 
   struct entry_spec auto_specs[PIANO_MAX_ENTRIES - 1];
   if (!use_explicit_specs) {
@@ -939,7 +1013,7 @@ static struct blob build_multiv2_boot(const unsigned char *stock, const struct p
     cur = align_to(cur + pb->sec[i].data.size, PAGE);
   }
   int append_fallback_pogo = 0;
-  if (!pogo_bytes && pb->fallback_pogo.size >= 64u) {
+  if (pb->fallback_pogo.size >= 64u) {
     pogo_off = cur;
     pogo_bytes = pb->fallback_pogo.size;
     append_fallback_pogo = 1;
@@ -1149,17 +1223,20 @@ static void print_entries_json(const PIANO_MULTI_META *m, uint32_t hidden_mask,
 
 int main(int argc, char **argv) {
   if (argc < 2 || !strcmp(argv[1], "--help")) {
-    puts("piano-multiboot-repack status|install|restore|inspect-uefi|import-uefi [options]\n"
+    puts("piano-multiboot-repack status|install|restore|inspect-uefi|import-uefi|windows-direct|windows-direct-info [options]\n"
          "  --device PATH           96 MiB BOOT block device or file\n"
          "  --payload-dir DIR       directory with policy.json, selector.bin, bootshim.bin, and .uefi files\n"
          "  --entries-file CONF     entries.conf listing secondary OS entries (KEY|NAME|ICON|ACCENT|PATH)\n"
+         "  --entry-id N            AuxiliaryOS entry number for windows-direct[-info]\n"
+         "  --entry-output PATH     also save the modified AuxiliaryOS .uefi\n"
          "  --entry SPEC            add secondary entry (PATH or NAME|ICON|ACCENT|PATH; repeatable up to 5)\n"
          "  --file PATH             input file for inspect-uefi / import-uefi\n"
          "  --kind-hint STR         optional hint: linux|macos|windows|uefi\n"
          "  --name STR              override entry display name (<=15 ASCII chars)\n"
          "  --icon STR              override icon: android|linux|macos|windows|uefi\n"
          "  --accent HEX6           override accent color (e.g. 38BDF8)\n"
-         "  --direct-windows 0|1    inject autoboot-windows.yaml into raw AuxOS (default 1)\n"
+         "  --direct-windows 0|1    enable or disable AuxiliaryOS direct boot\n"
+         "  --windows-menu-seconds N  show AuxiliaryOS menu for 0..60 seconds before direct boot\n"
          "  --base-uefi PATH        base SunUEFI .uefi for partial app.bin / fd.bin upgrades\n"
          "  --bootshim PATH         432 B BootShim for standalone raw UEFI .fd imports\n"
          "  --pogo-from PATH        extract WN8030 LZ4 keyboard firmware from existing .uefi\n"
@@ -1172,10 +1249,11 @@ int main(int argc, char **argv) {
 
   const char *action = argv[1];
   const char *device = NULL, *payload_dir = NULL, *output = NULL, *target_arg = NULL;
-  const char *entries_file = NULL, *expect_banner = NULL;
+  const char *entries_file = NULL, *expect_banner = NULL, *entry_output = NULL;
+  uint32_t entry_id = 0;
   const char *in_file = NULL, *kind_hint = NULL, *opt_name = NULL, *opt_icon = NULL, *opt_accent = NULL;
   const char *base_uefi = NULL, *bootshim_path = NULL, *pogo_from = NULL;
-  int execute = 0, require_running = 0, direct_windows = 1;
+  int execute = 0, require_running = 0, direct_windows = -1, windows_menu_seconds = -2;
   int have_hidden = 0; uint32_t opt_hidden_mask = 0;
   struct entry_spec cli_specs[PIANO_MAX_ENTRIES - 1];
   uint32_t cli_spec_count = 0;
@@ -1184,6 +1262,12 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[i], "--device") && i + 1 < argc) device = argv[++i];
     else if (!strcmp(argv[i], "--payload-dir") && i + 1 < argc) payload_dir = argv[++i];
     else if (!strcmp(argv[i], "--entries-file") && i + 1 < argc) entries_file = argv[++i];
+    else if (!strcmp(argv[i], "--entry-id") && i + 1 < argc) {
+      const char *v = argv[++i];
+      require(v[0] >= '1' && v[0] <= '5' && !v[1], "--entry-id expects 1..5");
+      entry_id = (uint32_t)(v[0] - '0');
+    }
+    else if (!strcmp(argv[i], "--entry-output") && i + 1 < argc) entry_output = argv[++i];
     else if (!strcmp(argv[i], "--entry") && i + 1 < argc) {
       require(cli_spec_count < PIANO_MAX_ENTRIES - 1, "at most 5 --entry arguments allowed");
       parse_entry_spec_str(argv[++i], &cli_specs[cli_spec_count++]);
@@ -1203,11 +1287,23 @@ int main(int argc, char **argv) {
       have_hidden = 1;
     }
     else if (!strcmp(argv[i], "--expect-kernel-banner") && i + 1 < argc) expect_banner = argv[++i];
-    else if (!strcmp(argv[i], "--direct-windows") && i + 1 < argc) direct_windows = atoi(argv[++i]) != 0;
+    else if (!strcmp(argv[i], "--direct-windows") && i + 1 < argc) {
+      const char *value = argv[++i];
+      require(!strcmp(value, "0") || !strcmp(value, "1"), "--direct-windows expects 0 or 1");
+      direct_windows = value[0] - '0';
+    } else if (!strcmp(argv[i], "--windows-menu-seconds") && i + 1 < argc) {
+      const char *value = argv[++i]; char *end = NULL;
+      long n = strtol(value, &end, 10);
+      require(end != value && !*end && n >= 0 && n <= 60, "--windows-menu-seconds expects 0..60");
+      windows_menu_seconds = (int)n;
+    }
     else if (!strcmp(argv[i], "--require-running-kernel")) require_running = 1;
     else if (!strcmp(argv[i], "--execute")) execute = 1;
     else fail("unknown argument");
   }
+
+  if (direct_windows == 0) windows_menu_seconds = -1;
+  if (direct_windows == 1 && windows_menu_seconds == -2) windows_menu_seconds = 0;
 
   /* 1. Unified inspect-uefi */
   if (!strcmp(action, "inspect-uefi")) {
@@ -1223,14 +1319,14 @@ int main(int argc, char **argv) {
     printf("{\"valid\":%s,\"source_format\":\"%s\",\"kind\":\"%s\","
            "\"suggested_name\":\"%s\",\"suggested_icon\":\"%s\",\"suggested_accent\":\"#%06x\","
            "\"needs_base_sunuefi\":%s,\"needs_bootshim\":%s,"
-           "\"has_fvh\":%s,\"has_fdt\":%s,\"has_autoboot\":%s,\"dtb_matches_piano\":%s,"
+           "\"has_fvh\":%s,\"has_fdt\":%s,\"has_autoboot\":%s,\"windows_menu_seconds\":%d,\"dtb_matches_piano\":%s,"
            "\"dtb_model\":\"%s\",\"file_bytes\":%zu,\"payload_bytes\":%" PRIu64
            ",\"pogo_bytes\":%" PRIu64 ",\"sha256\":\"%s\",\"error\":\"%s\"}\n",
            r.valid ? "true" : "false", r.source_format, up_kind_name(r.detected_kind),
            r.suggested_name, up_icon_name(r.suggested_icon), r.suggested_accent & 0xFFFFFFu,
            r.needs_base_sunuefi ? "true" : "false", r.needs_bootshim ? "true" : "false",
            r.has_fvh ? "true" : "false", r.has_fdt ? "true" : "false",
-           r.has_autoboot ? "true" : "false", r.dtb_matches_piano ? "true" : "false",
+           r.has_autoboot ? "true" : "false", r.windows_menu_seconds, r.dtb_matches_piano ? "true" : "false",
            model_esc, raw.size, r.payload_bytes, r.pogo_bytes, sha_hex, err_esc);
     free(raw.data);
     return r.valid ? 0 : 2;
@@ -1239,6 +1335,10 @@ int main(int argc, char **argv) {
   /* 2. Unified import-uefi */
   if (!strcmp(action, "import-uefi")) {
     require(in_file != NULL && output != NULL, "--file and --output are required");
+    if (payload_dir) {
+      struct payload_bundle_v2 assets = load_payloads_v2(payload_dir, NULL, 0, 1);
+      free_bundle_v2(&assets);
+    }
     op_progress(12, "读取源文件并识别 UEFI / 镜像格式...");
     struct blob raw = read_file_exact(in_file, 128u * 1024u * 1024u);
     struct blob base = {0, 0}, shim = {0, 0}, pogo_src = {0, 0};
@@ -1263,7 +1363,7 @@ int main(int argc, char **argv) {
     uint32_t acc = parse_accent_hex(opt_accent);
     op_progress(24, "转换为统一 PIANO-UEFIv1 容器并计算 SHA-256...");
     int rc = build_uefi_from_file(raw.data, raw.size, kind_hint,
-                                  opt_name, opt_icon, acc, direct_windows,
+                                  opt_name, opt_icon, acc, windows_menu_seconds,
                                   base.data, base.size,
                                   shim.data, shim.size,
                                   pogo_ptr, pogo_len,
@@ -1284,17 +1384,36 @@ int main(int argc, char **argv) {
     hex_encode(sha, 32, sha_hex);
     printf("{\"operation\":\"import-uefi\",\"valid\":true,\"source_format\":\"%s\","
            "\"kind\":\"%s\",\"name\":\"%s\",\"icon\":\"%s\",\"accent\":\"#%06x\","
-           "\"auto_prepended_bootshim\":%s,\"has_autoboot\":%s,"
+           "\"auto_prepended_bootshim\":%s,\"has_autoboot\":%s,\"windows_menu_seconds\":%d,"
            "\"bytes\":%zu,\"pogo_bytes\":%" PRIu64 ",\"sha256\":\"%s\"}\n",
            info.source_format, up_kind_name(info.detected_kind),
            info.suggested_name, up_icon_name(info.suggested_icon), info.suggested_accent & 0xFFFFFFu,
            info.needs_bootshim ? "true" : "false", info.has_autoboot ? "true" : "false",
-           out_len, info.pogo_bytes, sha_hex);
+           info.windows_menu_seconds, out_len, info.pogo_bytes, sha_hex);
     free(out_buf);
     return 0;
   }
 
   require(device != NULL, "--device is required");
+
+  int edit_windows = !strcmp(action, "windows-direct");
+  if (!strcmp(action, "windows-direct-info")) {
+    struct blob cur = read_file_exact(device, BOOT_BYTES);
+    require(cur.size == BOOT_BYTES, "BOOT image must be 96 MiB");
+    struct multiv2_inspect mi;
+    struct blob stock = restore_multiv2_boot(cur.data, &mi);
+    require(entry_id && entry_id < mi.meta.EntryCount, "invalid AuxiliaryOS entry number");
+    const PIANO_BOOT_ENTRY *e = &mi.meta.Entries[entry_id];
+    struct blob entry = copy_boot_blob(cur.data, e->PayloadOff, e->PayloadBytes);
+    struct uefi_inspect_result r = inspect_uefi_buffer(entry.data, entry.size, NULL);
+    require(r.valid && r.detected_kind == PIANO_ENTRY_KIND_AUXOS, "entry is not AuxiliaryOS");
+    char sha[65];
+    hex_encode(mi.entry_sha[entry_id], 32, sha);
+    printf("{\"kind\":\"auxos\",\"has_autoboot\":%s,\"windows_menu_seconds\":%d,\"sha256\":\"%s\"}\n",
+           r.has_autoboot ? "true" : "false", r.windows_menu_seconds, sha);
+    free(entry.data); free(stock.data); free(cur.data);
+    return 0;
+  }
 
   /* Resolve entry specs if --entries-file or --entry was given */
   struct entry_spec active_specs[PIANO_MAX_ENTRIES - 1];
@@ -1340,16 +1459,16 @@ int main(int argc, char **argv) {
          * Compare the effective firmware separately so upgrades do not skip it. */
         const unsigned char *expected_pogo = NULL;
         size_t expected_pogo_bytes = 0;
-        for (uint32_t i = 0; i < pb.sec_count; ++i) {
+        if (pb.fallback_pogo.size >= 64u) {
+          expected_pogo = pb.fallback_pogo.data;
+          expected_pogo_bytes = pb.fallback_pogo.size;
+        }
+        for (uint32_t i = 0; !expected_pogo_bytes && i < pb.sec_count; ++i) {
           if (pb.sec[i].hdr.pogo_bytes) {
             expected_pogo = pb.sec[i].data.data + pb.sec[i].hdr.pogo_rel;
             expected_pogo_bytes = (size_t)pb.sec[i].hdr.pogo_bytes;
             break;
           }
-        }
-        if (!expected_pogo_bytes && pb.fallback_pogo.size >= 64u) {
-          expected_pogo = pb.fallback_pogo.data;
-          expected_pogo_bytes = pb.fallback_pogo.size;
         }
         if (mi.meta.PogoFwBytes != expected_pogo_bytes ||
             (expected_pogo_bytes &&
@@ -1439,8 +1558,9 @@ int main(int argc, char **argv) {
   }
 
   /* 4. install */
-  if (!strcmp(action, "install")) {
-    require(payload_dir != NULL, "--payload-dir is required for install");
+  if (!strcmp(action, "install") || edit_windows) {
+    if (edit_windows) require(entry_id && windows_menu_seconds != -2, "specify --entry-id and direct boot settings");
+    else require(payload_dir != NULL, "--payload-dir is required for install");
     require(execute || output != NULL, "pass --execute or --output FILE");
 
     op_progress(44, "读取 96 MiB BOOT 分区 (%s)...", device);
@@ -1453,6 +1573,8 @@ int main(int argc, char **argv) {
     int has_saved_req = 0;
     uint64_t sel_off = 0; const PIANO_MULTI_META *m2 = NULL; const unsigned char *m1 = NULL;
     const char *migrated_from = "stock";
+    struct payload_bundle_v2 pb = {0};
+    char previous_entry_sha[65] = {0};
 
     if (find_multiv2_meta(cur.data, &sel_off, &m2)) {
       op_progress(50, "检测到 PIANO-MULTIv2，正在无损提取原厂 Android BOOT...");
@@ -1462,6 +1584,25 @@ int main(int argc, char **argv) {
         memcpy(saved_req, mi.req_pages, 2 * PAGE);
         memcpy(saved_gen, mi.bundle_sha, 16);
         has_saved_req = 1;
+      }
+      if (edit_windows) {
+        require(entry_id < mi.meta.EntryCount, "invalid AuxiliaryOS entry number");
+        pb = bundle_from_boot(cur.data, &mi);
+        struct loaded_entry *le = &pb.sec[entry_id - 1];
+        require(le->hdr.kind == PIANO_ENTRY_KIND_AUXOS, "entry is not AuxiliaryOS");
+        hex_encode(mi.entry_sha[entry_id], 32, previous_entry_sha);
+        struct blob replacement = {0};
+        struct uefi_inspect_result r;
+        int rc = build_uefi_from_file(le->data.data, le->data.size, NULL, NULL, NULL, 0,
+                                      windows_menu_seconds, NULL, 0, NULL, 0, NULL, 0,
+                                      &replacement.data, &replacement.size, &r);
+        require(rc == 0, r.error[0] ? r.error : "cannot edit AuxiliaryOS initrd");
+        free(le->data.data);
+        le->data = replacement;
+        char err[256];
+        require(!parse_uefi_pkg(le->data.data, le->data.size, &le->hdr, err, sizeof(err)),
+                "invalid modified AuxiliaryOS entry");
+        compute_bundle_sha_v2(&pb);
       }
       migrated_from = "PIANO-MULTIv2";
       free(cur.data);
@@ -1492,13 +1633,14 @@ int main(int argc, char **argv) {
     char boot_rel[128] = {0}, run_rel[128] = {0};
     int kmatch = verify_boot_matches_running_kernel(stock.data, si.kernel_bytes, expect_banner,
                                                     boot_rel, sizeof(boot_rel), run_rel, sizeof(run_rel));
+    require(!edit_windows || pb.selector.data, "windows-direct requires PIANO-MULTIv2 BOOT");
     if (require_running) {
       require(kmatch, "BOOT partition kernel does not match currently running Android kernel (/proc/version); reboot into the updated Android first");
     }
     op_progress(56, "内核版本校验通过: %s", boot_rel[0] ? boot_rel : "ok");
 
     op_progress(62, "加载 selector.bin 与全部 PIANO-UEFIv1 条目载荷...");
-    struct payload_bundle_v2 pb = load_payloads_v2(payload_dir, active_specs, active_spec_count, use_explicit_specs);
+    if (!edit_windows) pb = load_payloads_v2(payload_dir, active_specs, active_spec_count, use_explicit_specs);
     uint32_t target = 0; int have_target = 0;
     if (target_arg) {
       require(resolve_target_for_bundle(target_arg, &pb, &target) == 0,
@@ -1514,6 +1656,11 @@ int main(int argc, char **argv) {
                                             have_hidden, opt_hidden_mask,
                                             saved_req, has_saved_req, saved_gen,
                                             &used_bytes, stock_sha, &out_mi);
+    if (edit_windows && entry_output) {
+      const struct blob *entry = &pb.sec[entry_id - 1].data;
+      require(strcmp(entry_output, device) && (!output || strcmp(entry_output, output)), "entry output must be separate");
+      write_target_verified(entry_output, entry->data, entry->size);
+    }
     const char *dest = output ? output : device;
     op_progress(86, "正在写入 96 MiB BOOT (%s)...", dest);
     write_target_verified(dest, packed.data, packed.size);
@@ -1532,17 +1679,17 @@ int main(int argc, char **argv) {
     target_to_lower_name_v2(final_t, &out_mi.meta, tname);
     uint64_t free_bytes = (used_bytes < BOOT_BYTES) ? (BOOT_BYTES - used_bytes) : 0u;
 
-    printf("{\"operation\":\"install\",\"wrapped\":true,\"format\":\"PIANO-MULTIv2\","
+    printf("{\"operation\":\"%s\",\"wrapped\":true,\"format\":\"PIANO-MULTIv2\","
            "\"migrated_from\":\"%s\",\"entry_count\":%u,\"hidden_mask\":%u,"
            "\"kernel_matches_running\":%s,\"boot_kernel_release\":\"%s\","
            "\"target\":%u,\"target_name\":\"%s\",\"generation\":\"%s\","
            "\"container_bytes\":%" PRIu64 ",\"boot_used_bytes\":%" PRIu64
            ",\"boot_free_bytes\":%" PRIu64 ",\"boot_max_bytes\":%u,"
-           "\"stock_sha256\":\"%s\",\"packed_sha256\":\"%s\",\"lossless_roundtrip_verified\":true,\"entries\":",
-           migrated_from, out_mi.meta.EntryCount, final_h,
+           "\"stock_sha256\":\"%s\",\"packed_sha256\":\"%s\",\"lossless_roundtrip_verified\":true,\"previous_entry_sha256\":\"%s\",\"entries\":",
+           action, migrated_from, out_mi.meta.EntryCount, final_h,
            kmatch ? "true" : "false", boot_rel_esc,
            final_t, tname, gen_hex,
-           out_mi.meta.ContainerBytes, used_bytes, free_bytes, BOOT_BYTES, stock_hex, packed_hex);
+           out_mi.meta.ContainerBytes, used_bytes, free_bytes, BOOT_BYTES, stock_hex, packed_hex, previous_entry_sha);
     print_entries_json(&out_mi.meta, final_h, out_mi.entry_sha);
     printf("}\n");
     free(stock.data); free(packed.data); free_bundle_v2(&pb);

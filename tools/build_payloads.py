@@ -17,6 +17,8 @@ import struct
 import subprocess
 from pathlib import Path
 
+from piano_multiboot_offline import ensure_direct_windows_initrd
+
 PAGE = 4096
 UEFI_HDR_BYTES = 256
 UEFI_MAGIC = b"PIANO-UEFIv1\0\0\0\0"
@@ -43,30 +45,6 @@ DEFAULT_AUXOS = Path(os.environ.get("AUXOS_IMG", "/mnt/f/Piano_unixnu/dual-boot/
 DEFAULT_POGO  = Path(os.environ.get("POGO_FW", "/home/ubuntu/piano/triple-boot/Project-SunUEFI/vendor/firmware/piano-keyboard/MCU_Upgrade.bin"))
 DEFAULT_SUN   = Path(os.environ.get("SUNUEFI_PAYLOAD_DIR", "/home/ubuntu/piano/triple-boot/v1.0.0/mod_inner/payload"))
 DEFAULT_MACOS = Path(os.environ.get("UNIXNU_BIN", "/mnt/f/Piano_unixnu/triple-boot/build/unixnu-kernel-field-triple.bin"))
-
-AUTOBOOT_UNIT_YAML = b"""name: autoboot-windows
-type: service
-description: Automatically boot Windows Boot Manager once display and ADSP/GLINK are ready
-wanted-by:
-  - user
-after:
-  - system
-  - bootmgrd
-before:
-  - desktop-session
-requires:
-  - bootmgrd
-conditions:
-  bus-object: /kernel/window/0
-  retry: 1
-service:
-  mode: once
-  console: log
-  actions:
-    start:
-      execute: [/bin/busctl, --timeout, "-1", call, /system/bootmgr, Boot, '{"id":"windows:sda37"}']
-"""
-
 
 def align_to(n: int, unit: int) -> int:
     return (n + unit - 1) & ~(unit - 1)
@@ -102,62 +80,6 @@ def write_uefi_header(
     hdr[136:168] = payload_sha
     buf[0:UEFI_HDR_BYTES] = hdr
     return payload_sha
-
-
-def _cpio_newc_entry(name: str, mode: int, data: bytes, ino: int) -> bytes:
-    name_b = name.encode("utf-8") + b"\x00"
-    nlink = 2 if (mode & 0o170000) == 0o040000 else 1
-    hdr = (
-        f"070701{ino:08X}{mode:08X}0000000000000000{nlink:08X}00000000"
-        f"{len(data):08X}00000000000000000000000000000000{len(name_b):08X}00000000"
-    ).encode("ascii")
-    out = bytearray(hdr)
-    out += name_b
-    while len(out) & 3:
-        out.append(0)
-    out += data
-    while len(out) & 3:
-        out.append(0)
-    return bytes(out)
-
-
-def ensure_direct_windows_initrd(initrd: bytes) -> bytes:
-    if not initrd.startswith((b"070701", b"070702")):
-        raise SystemExit("AuxiliaryOS initramfs is not uncompressed newc cpio")
-    if b"etc/esysmgr/units/autoboot-windows.yaml" in initrd:
-        return initrd
-    pos = 0
-    trailer_pos = None
-    max_ino = 0x200000
-    while pos + 110 <= len(initrd) and initrd[pos : pos + 6] in (b"070701", b"070702"):
-        ino = int(initrd[pos + 6 : pos + 14], 16)
-        if ino > max_ino:
-            max_ino = ino
-        filesize = int(initrd[pos + 54 : pos + 62], 16)
-        namesize = int(initrd[pos + 94 : pos + 102], 16)
-        name = initrd[pos + 110 : pos + 110 + namesize - 1].decode("utf-8", "replace")
-        if name == "TRAILER!!!":
-            trailer_pos = pos
-            break
-        data_off = (pos + 110 + namesize + 3) & ~3
-        pos = (data_off + filesize + 3) & ~3
-    if trailer_pos is None:
-        raise SystemExit("could not find TRAILER!!! in AuxiliaryOS initramfs")
-
-    extra = bytearray()
-    entries = [
-        ("etc", 0o040755, b""),
-        ("etc/esysmgr", 0o040755, b""),
-        ("etc/esysmgr/units", 0o040755, b""),
-        ("etc/esysmgr/units/autoboot-windows.yaml", 0o100644, AUTOBOOT_UNIT_YAML),
-    ]
-    for idx, (ename, emode, edata) in enumerate(entries, start=1):
-        extra += _cpio_newc_entry(ename, emode, edata, max_ino + idx)
-    extra += _cpio_newc_entry("TRAILER!!!", 0, b"", 0)
-    merged = bytearray(initrd[:trailer_pos]) + extra
-    while len(merged) & 511:
-        merged.append(0)
-    return bytes(merged)
 
 
 def pack_pogo_lz4(pogo_path: Path) -> bytes:

@@ -277,6 +277,7 @@ struct uefi_inspect_result {
   int has_fvh;
   int has_fdt;
   int has_autoboot;
+  int windows_menu_seconds;
   int dtb_matches_piano;
   char dtb_model[96];
   uint64_t payload_bytes;
@@ -302,6 +303,7 @@ static int up_extract_pogo_from_blob(const uint8_t *buf, size_t len, const uint8
 static struct uefi_inspect_result inspect_uefi_buffer(const uint8_t *buf, size_t len, const char *kind_hint) {
   struct uefi_inspect_result r;
   memset(&r, 0, sizeof(r));
+  r.windows_menu_seconds = -1;
   if (!buf || len < 64u) {
     snprintf(r.error, sizeof(r.error), "file too small");
     return r;
@@ -311,6 +313,10 @@ static struct uefi_inspect_result inspect_uefi_buffer(const uint8_t *buf, size_t
   if (len >= UEFI_PAGE + 64u && !memcmp(buf, kUefiPkgMagic, 16)) {
     struct uefi_pkg_header h;
     if (parse_uefi_pkg(buf, len, &h, r.error, sizeof(r.error)) == 0) {
+      if (h.kind == PIANO_ENTRY_KIND_AUXOS) {
+        cpio_find_trailer(buf + h.p[5], (size_t)h.p[6], NULL, NULL, &r.has_autoboot);
+        r.windows_menu_seconds = aux_menu_seconds(buf + h.p[5], (size_t)h.p[6]);
+      }
       r.valid = 1;
       snprintf(r.source_format, sizeof(r.source_format), "piano_uefi");
       r.detected_kind    = h.kind;
@@ -337,6 +343,7 @@ static struct uefi_inspect_result inspect_uefi_buffer(const uint8_t *buf, size_t
     r.suggested_accent = 0x38BDF8u;
     up_sanitize_name("WINDOWS", r.suggested_name, "WINDOWS");
     r.has_autoboot = a.has_autoboot;
+    r.windows_menu_seconds = aux_menu_seconds(buf + a.initrd_off, a.initrd_len);
     r.dtb_matches_piano = a.dtb_matches_piano;
     snprintf(r.dtb_model, sizeof(r.dtb_model), "%s", a.dtb_model);
     r.payload_bytes = len;
@@ -409,6 +416,7 @@ static struct uefi_inspect_result inspect_uefi_buffer(const uint8_t *buf, size_t
         r.suggested_accent = 0x38BDF8u;
         up_sanitize_name("WINDOWS", r.suggested_name, "WINDOWS");
         r.has_autoboot = a.has_autoboot;
+        r.windows_menu_seconds = aux_menu_seconds(buf + a.initrd_off, a.initrd_len);
         r.dtb_matches_piano = a.dtb_matches_piano;
         snprintf(r.dtb_model, sizeof(r.dtb_model), "%s", a.dtb_model);
         r.payload_bytes = a.kernel_raw_bytes + a.dtb_bytes + a.initrd_bytes;
@@ -536,7 +544,7 @@ static struct uefi_inspect_result inspect_uefi_buffer(const uint8_t *buf, size_t
 static int build_uefi_from_file(const uint8_t *raw, size_t raw_len,
                                 const char *kind_hint,
                                 const char *opt_name, const char *opt_icon, uint32_t opt_accent,
-                                int direct_windows,
+                                int windows_menu_seconds,
                                 const uint8_t *base_uefi, size_t base_len,
                                 const uint8_t *bootshim, size_t bootshim_len,
                                 const uint8_t *pogo_lz4, size_t pogo_len,
@@ -571,12 +579,28 @@ static int build_uefi_from_file(const uint8_t *raw, size_t raw_len,
       snprintf(r.error, sizeof(r.error), "%s", tmp_err);
       r.valid = 0; if (info_out) *info_out = r; return -1;
     }
-    uint8_t *buf = malloc(raw_len);
-    if (!buf) { snprintf(r.error, sizeof(r.error), "out of memory"); r.valid = 0; if (info_out) *info_out = r; return -1; }
-    memcpy(buf, raw, raw_len);
-    write_uefi_pkg_header(buf, raw_len, h.kind, h.entry_flags, final_icon, final_accent,
+    uint8_t *buf = NULL;
+    size_t bytes = raw_len;
+    if (h.kind == PIANO_ENTRY_KIND_AUXOS && windows_menu_seconds != -2) {
+      if (repack_aux_components(raw, raw_len, h.p, h.pogo_rel, h.pogo_bytes,
+                                windows_menu_seconds, &buf, &bytes)) {
+        snprintf(r.error, sizeof(r.error), "Unsupported AuxiliaryOS initramfs or Windows policy");
+        r.valid = 0; if (info_out) *info_out = r; return -1;
+      }
+      for (unsigned i = 0; i < 7u; ++i) h.p[i] = up_le64(buf + 32u + i * 8u);
+      h.pogo_rel = up_le64(buf + 88);
+      h.pogo_bytes = up_le64(buf + 96);
+      r.has_autoboot = windows_menu_seconds >= 0;
+      r.windows_menu_seconds = windows_menu_seconds;
+      r.payload_bytes = bytes;
+    } else {
+      buf = malloc(raw_len);
+      if (!buf) { snprintf(r.error, sizeof(r.error), "out of memory"); r.valid = 0; if (info_out) *info_out = r; return -1; }
+      memcpy(buf, raw, raw_len);
+    }
+    write_uefi_pkg_header(buf, bytes, h.kind, h.entry_flags, final_icon, final_accent,
                           final_name, h.p, h.pogo_rel, h.pogo_bytes);
-    *out_buf = buf; *out_len = raw_len;
+    *out_buf = buf; *out_len = bytes;
     r.suggested_icon = final_icon; r.suggested_accent = final_accent; memcpy(r.suggested_name, final_name, 16);
     if (info_out) *info_out = r;
     return 0;
@@ -586,7 +610,7 @@ static int build_uefi_from_file(const uint8_t *raw, size_t raw_len,
   if (!strcmp(r.source_format, "auxos_img") || !strcmp(r.source_format, "legacy_winaux")) {
     uint8_t *wbuf = NULL; size_t wlen = 0;
     struct aux_inspect_result ainfo;
-    if (build_winaux_from_aux_img(raw, raw_len, pogo_lz4, pogo_len, direct_windows, &wbuf, &wlen, &ainfo) != 0) {
+    if (build_winaux_from_aux_img(raw, raw_len, pogo_lz4, pogo_len, windows_menu_seconds, &wbuf, &wlen, &ainfo) != 0) {
       snprintf(r.error, sizeof(r.error), "%s", ainfo.error[0] ? ainfo.error : "AuxOS conversion failed");
       r.valid = 0; if (info_out) *info_out = r; return -1;
     }
@@ -600,6 +624,7 @@ static int build_uefi_from_file(const uint8_t *raw, size_t raw_len,
     write_uefi_pkg_header(wbuf, wlen, PIANO_ENTRY_KIND_AUXOS, PIANO_EF_PRESENT,
                           final_icon, final_accent, final_name, p, prel, plen);
     r.has_autoboot = ainfo.has_autoboot;
+    r.windows_menu_seconds = aux_menu_seconds(wbuf + p[5], (size_t)p[6]);
     r.pogo_bytes = plen;
     r.payload_bytes = wlen;
     r.suggested_icon = final_icon; r.suggested_accent = final_accent; memcpy(r.suggested_name, final_name, 16);
@@ -687,9 +712,26 @@ static int build_uefi_from_file(const uint8_t *raw, size_t raw_len,
       snprintf(r.error, sizeof(r.error), "raw UEFI .fd requires --bootshim (432 B BootShim)");
       r.valid = 0; if (info_out) *info_out = r; return -1;
     }
-    if (memcmp(bootshim + 56, "ARMd", 4) || up_le64(bootshim + 16) != pay_n) {
-      snprintf(r.error, sizeof(r.error), "raw UEFI .fd size does not match BootShim FD_SIZE; provide a matching shim");
-      r.valid = 0; if (info_out) *info_out = r; return -1;
+    /* ARMd is also used by the Quad UniXNU shim's Linux Image header.
+     * Its image_size covers the shim and FD, rounded to a page. */
+    if (!memcmp(bootshim + 56, "ARMd", 4)) {
+      uint64_t fd_base = up_le64(bootshim + 8);
+      uint64_t image_size = up_le64(bootshim + 16);
+      int unixnu_shim = bootshim_len == 192u && fd_base == 0 &&
+                        up_le64(bootshim + 24) == 0xAu &&
+                        up_le32(bootshim) == 0x10000601u && /* adr x1, FD at +192 */
+                        up_le32(bootshim + 4) == 0x1400000Fu && /* b +0x3c to code at 0x40 */
+                        up_le32(bootshim + 0x50) == 0xD2A00606u; /* mov x6, #0x300000 */
+      if (unixnu_shim) {
+        if (pay_n != UEFI_FD_3MB || image_size != up_align(bootshim_len + pay_n, UEFI_PAGE)) {
+          snprintf(r.error, sizeof(r.error), "raw UEFI .fd size does not match the UniXNU BootShim");
+          r.valid = 0; if (info_out) *info_out = r; return -1;
+        }
+        r.detected_flags |= PIANO_EF_ZERO_X0;
+      } else if (!fd_base || (fd_base & (UEFI_PAGE - 1u)) || image_size != pay_n) {
+        snprintf(r.error, sizeof(r.error), "raw UEFI .fd size does not match BootShim FD_SIZE; provide a matching shim");
+        r.valid = 0; if (info_out) *info_out = r; return -1;
+      }
     }
     prepend_shim = 1;
   }

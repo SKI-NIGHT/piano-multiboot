@@ -12,7 +12,7 @@ static unsigned le32(const unsigned char *p) {
 int main(int argc, char **argv) {
     unsigned char packed[128 * 1024], decoded[64 * 1024];
     size_t n, out = 0;
-    assert(argc == 2);
+    assert(argc == 2 || argc == 3);
     FILE *f = fopen(argv[1], "rb");
     assert(f);
     n = fread(packed, 1, sizeof(packed), f);
@@ -24,6 +24,12 @@ int main(int argc, char **argv) {
     unsigned sum = 0;
     for (size_t i = 64; i < out; ++i) sum += decoded[i];
     assert(sum == le32(decoded + 52));
+    if (argc == 3) {
+        f = fopen(argv[2], "wb");
+        assert(f);
+        assert(fwrite(decoded, 1, out, f) == out);
+        assert(fclose(f) == 0);
+    }
     printf("Pogo firmware decoded by selector: %zu bytes\n", out);
     return 0;
 }

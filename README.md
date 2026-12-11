@@ -112,6 +112,18 @@ python3 tools/piano_multiboot_offline.py extract-entries -i boot_quad.img -d ./e
 python3 tools/piano_multiboot_offline.py restore -i boot_quad.img -o boot_restored_stock.img
 ```
 
+### AuxiliaryOS 的 Windows 直启
+
+在 WebUI 导入或升级 AuxiliaryOS 时，可以设置「自动启动 Windows」和「AuxiliaryOS 菜单显示秒数」。已经导入的条目可以点右侧齿轮直接修改。关闭直启会恢复 AuxiliaryOS 原有菜单。启用后设为 **0 秒**会跳过 AuxiliaryOS 菜单，设为 **1–60 秒**会显示可操作的菜单，倒计时结束后启动 Windows。这个设置只影响 AuxiliaryOS。要跳过外层多系统选单，还需要把开机方式设为直进该条目。
+
+仅在找到唯一的 Windows Boot Manager 时自动启动。找不到或发现多个时，保留原 AuxiliaryOS 菜单。PC 工具可以直接修改现有 BOOT 镜像，无需重新导入原文件。
+
+```bash
+python3 tools/piano_multiboot_offline.py windows-direct -i boot_quad.img -o boot_direct.img -e "WINDOWS DP" --direct-windows 1 --windows-menu-seconds 0
+```
+
+`status` 会显示各 AuxiliaryOS 条目的直启状态。同时支持在 `pack-uefi`、`install`、`add` 和 `upgrade` 导入时设置这两个参数。导入预封装的 AuxiliaryOS 时，省略参数会保留原设置。
+
 > 提示：所有子命令均支持 `--json` 输出。生成镜像后可自行通过 `fastboot boot <out.img>` 临时验证，再按需决定是否刷入。
 
 ---
@@ -210,4 +222,4 @@ python3 tools/prepare_pogo.py --download -o pogo_fw.lz4
 # 或：python3 tools/prepare_pogo.py --input MCU_Upgrade.bin -o pogo_fw.lz4
 ```
 
-PC 发布包中的脚本在根目录（去掉 tools/）。用户主动下载固定 SunUEFI 版本并校验 SHA-256，或导入相同版本本地固件。将输出放入离线工具 payload/ 目录，或以 root 权限复制到已安装模块的 `/data/adb/modules/piano_multiboot/payload/pogo_fw.lz4`，随后通过 WebUI 重新安装引导（先确认槽位并备份原厂 BOOT）。仅复制文件不会更新 BOOT；工具本身不访问设备、不刷写。已导入载荷内嵌固件优先。
+PC 发布包中的脚本在根目录（去掉 tools/）。用户主动下载固定 SunUEFI 版本并校验 SHA-256，或导入相同版本本地固件。将输出放入离线工具 payload/ 目录，或以 root 权限复制到已安装模块的 `/data/adb/modules/piano_multiboot/payload/pogo_fw.lz4`，随后通过 WebUI 重新安装引导（先确认槽位并备份原厂 BOOT）。仅复制文件不会更新 BOOT；工具本身不访问设备、不刷写。当前 payload 中校验通过的全局 Pogo 固件优先于条目内嵌固件，确保更新后生效。

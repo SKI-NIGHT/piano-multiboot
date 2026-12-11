@@ -24,7 +24,7 @@ def convert(raw: bytes) -> bytes:
     code = raw[0x8000:0x8000 + size]
     if sum(code) & 0xFFFFFFFF != checksum:
         raise ValueError("MCU checksum mismatch")
-    return lz4_frame_compress(hdr + code)
+    return lz4_frame_compress(hdr + code, deterministic=True)
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
