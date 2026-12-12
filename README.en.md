@@ -36,10 +36,10 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full binary specifications 
 ## Key Features
 
 - **Bare-Metal 60fps Pre-UEFI Chooser (`selector/`)**: Position-independent, zero-relocation, zero-`.bss` (`< 128 KiB`) AArch64 selector featuring a dynamic 2/3/4/5/6-card Dark Horizontal Dock UI on the inherited 3200×2136 framebuffer, EL1 1:1 MMU burst blitting, volume-key control, and **Nanosic WN8030 magnetic keyboard** support (`1..6`, arrows, `Enter`, `Esc`).
-- **Unified Self-Verifying Payloads (`PIANO-UEFIv1`)**: 256-byte header + SHA-256 verification. Auto-detects and converts `.uefi`, AuxiliaryOS `.img` (optional `autoboot-windows` injection), SunUEFI `app.bin`/`fd.bin`/`boot.img`, UniXNU `.bin`, and raw UEFI `.fd` (auto-prepends 432 B `BootShim`).
+- **Unified Self-Verifying Payloads (`PIANO-UEFIv1`)**: 256-byte header + SHA-256 verification. Detects by file header and converts native `.uefi`, official SunUEFI combined `boot.img`, AuxiliaryOS `.img` (optional `autoboot-windows` injection), and UEFI images that carry their own BootShim (Project Mu / EDK2 / UniXNU).
 - **Atomic 8 KiB Boot Request Pages (`PIANO-NEXTv1` v2)**: Ping-pong dual-page writes with monotonic sequence & IEEE CRC32. Switching next-boot target or toggling menu visibility (`HiddenMask`) modifies only 4 KiB (~40 ms, power-loss safe, no 96 MiB repack required). Holding a volume key at boot always overrides direct-boot and reveals all hidden entries.
-- **Lossless Stock Restoration (`PIANO-RSTRv1` v3)**: Mandatory in-memory 96 MiB roundtrip self-check before writing; supports byte-exact stock restoration and lossless migration from legacy `PIANO-MULTIv1`, `PIANO-DUALv1`, and `SUNUEFI-SPLITv1`.
-- **Android Module & WebUI (`module/`)**: Works on KernelSU / SukiSU / Magisk with two-stage fast loading, real-time streaming progress & log modal, assistant-only zero-preselection staging mode, dynamic boot-mode sync, and full A/B OTA detection + pre-reboot inactive-slot patching.
+- **Lossless Stock Restoration (`PIANO-RSTRv1` v3)**: Mandatory in-memory 96 MiB roundtrip self-check before writing; supports byte-exact stock restoration and lossless migration from the official SunUEFI `SUNUEFI-SPLITv1` combined BOOT.
+- **Android Module & WebUI (`module/`)**: Works on KernelSU / SukiSU / Magisk with two-stage fast loading, real-time streaming progress & log modal, import staging queue (never flashes BOOT early), dynamic boot-mode sync, and full A/B OTA detection + pre-reboot inactive-slot patching.
 - **Pure-Python PC Offline CLI (`tools/piano_multiboot_offline.py`)**: Zero third-party dependencies, strictly file-to-file (refuses `/dev/*` and `\\.\*` device paths, refuses in-place overwrite), verified **100% byte-identical** to the C `piano-multiboot-repack` output across all 96 MiB.
 
 ---
@@ -48,30 +48,43 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full binary specifications 
 
 ### Option A: Android Module (KernelSU / SukiSU / Magisk)
 
-1. Flash `Piano-MultiBoot-Dual-v1.1.0.zip` (~15 MiB) or `Piano-MultiBoot-Quad-v1.1.0.zip` (~47 MiB) in KernelSU / SukiSU / Magisk:
-   - **Volume+**: Immediately patch the active `boot` slot with the ZIP's default entries (with 96 MiB readback verification).
-   - **Volume−** (or timeout): Install the assistant module only without touching `boot` (starts with 0 preselected built-in payloads so you can pick entries freely in WebUI).
-2. Reboot Android once after a fresh install to activate the module, then open the module **WebUI**.
+[Releases](https://github.com/SKI-NIGHT/piano-multiboot/releases) ship the following assets:
+
+| Asset | Contents |
+| --- | --- |
+| **`Piano-MultiBoot-Lite-v2.0.0.zip`** | KernelSU / SukiSU / Magisk assistant module with source-built Selector, static ARM64 tools and the WN8030 keyboard firmware. **No third-party OS payloads**; import them in the WebUI. |
+| **`piano-multiboot-offline-pc-v2.0.0.zip`** | PC pure-Python offline tool bundle (`selector.bin` / `pogo_fw.lz4` / `policy.json` plus Linux x86_64 C CLI). |
+| **`piano-multiboot-cli-arm64-v2.0.0.tar.gz`** | Static Android ARM64 CLI (`piano-multiboot-repack` / `piano-multiboot-request`) plus `payload/` (`selector.bin` / `pogo_fw.lz4` / `policy.json`). |
+| `SHA256SUMS.txt` | SHA-256 checksums of the assets above. |
+
+> [!NOTE]
+> Since v2.0.0 only the Lite module is published: no Dual / Quad bundles or built-in presets, no bundled BootShim, and no support for early transition formats such as `PIANO-MULTIv1` / `PIANO-DUALv1` (flash the matching stock BOOT first).
+
+1. Flash `Piano-MultiBoot-Lite-v2.0.0.zip` in KernelSU / SukiSU / Magisk. Flashing **only installs module files and never modifies `boot`**.
+2. Reboot Android once to activate the module, then open the module **WebUI** and use `+ Add` to import a `.uefi`, an official SunUEFI `boot.img`, an AuxiliaryOS `.img`, or a UEFI image that carries its own BootShim, and tap **Install**.
 
 ### Option B: PC Pure-Python Offline Tool (Zero Device I/O)
 
+In the extracted `piano-multiboot-offline-pc-v2.0.0.zip`, the script sits at the bundle root and built-in components live in `payload/`. Examples below use repository paths; drop the `tools/` prefix when using the release bundle.
+
 ```bash
-# Inspect any 96 MiB boot.img (stock, MultiBoot v2, or legacy)
+# Inspect any 96 MiB boot.img (stock, MultiBoot v2, or SunUEFI combined)
 python3 tools/piano_multiboot_offline.py status boot_stock.img
 
-# Pack with a preset or custom entries (always writes a new --output file)
-python3 tools/piano_multiboot_offline.py install -i boot_stock.img -o boot_quad.img --preset quad
-python3 tools/piano_multiboot_offline.py install -i boot_stock.img -o boot_custom.img \
-  --entry windows --entry "UEFI_SHELL|uefi|A855F7|MyUEFI.fd"
+# Pack with your own payloads (always writes a new --output file)
+#   --entry format: "NAME|ICON|ACCENT|PATH" (ICON: linux / macos / windows / uefi; empty ACCENT = icon default)
+python3 tools/piano_multiboot_offline.py install -i boot_stock.img -o boot_mb.img --payload-dir payload \
+  --entry "WINDOWS|windows||AuxiliaryOS.img" \
+  --entry "MACOS|macos||macos.uefi"
 
 # Add, rename, upgrade, remove, or switch target / HiddenMask offline
-python3 tools/piano_multiboot_offline.py add -i boot_quad.img -o boot_5os.img -f MyUEFI.fd --name "UEFI SHELL" --icon uefi
-python3 tools/piano_multiboot_offline.py rename -i boot_5os.img -o boot_ren.img -e "UEFI SHELL" --name "EDK2_2.1+"
+python3 tools/piano_multiboot_offline.py add -i boot_mb.img -o boot_3os.img -f MyUEFI.img --name "UEFI SHELL" --icon uefi
+python3 tools/piano_multiboot_offline.py rename -i boot_3os.img -o boot_ren.img -e "UEFI SHELL" --name "EDK2_2.1+"
 python3 tools/piano_multiboot_offline.py switch -i boot_ren.img -o boot_win.img --target windows --hide macos
-python3 tools/piano_multiboot_offline.py remove -i boot_win.img -o boot_4os.img -e macos
+python3 tools/piano_multiboot_offline.py remove -i boot_win.img -o boot_2os.img -e macos
 
 # Losslessly restore byte-exact 96 MiB stock Android boot.img
-python3 tools/piano_multiboot_offline.py restore -i boot_quad.img -o boot_restored_stock.img
+python3 tools/piano_multiboot_offline.py restore -i boot_mb.img -o boot_restored_stock.img
 ```
 
 ---
@@ -82,7 +95,7 @@ In the WebUI, set automatic Windows startup and the AuxiliaryOS menu duration du
 
 Automatic startup requires a unique Windows Boot Manager. If it is missing or ambiguous, AuxiliaryOS opens its normal menu. The PC tool edits an existing BOOT image without reimporting the source file.
 
-    python3 tools/piano_multiboot_offline.py windows-direct -i boot_quad.img -o boot_direct.img -e "WINDOWS DP" --direct-windows 1 --windows-menu-seconds 0
+    python3 tools/piano_multiboot_offline.py windows-direct -i boot_mb.img -o boot_direct.img -e windows --direct-windows 1 --windows-menu-seconds 0
 
 The status command reports the direct boot setting per AuxiliaryOS entry. The same flags are available during import with pack-uefi, install, add, and upgrade. Omitting both flags during a prepacked AuxiliaryOS import preserves its settings.
 
@@ -97,15 +110,33 @@ The status command reports the direct boot setting per AuxiliaryOS entry. The sa
 ## Building & Testing
 
 ```bash
-# Build ARM64 static & host x86_64 C CLI tools
-bash tools/build_android_tools.sh
-
-# Full build (selector + CLI + payloads + Dual/Quad module ZIPs)
+# One-shot build: selector + CLI + keyboard firmware + the three release artifacts (build/release-dist/)
 bash build_all.sh
 
-# Run the 13-stage verification suite (includes 5000+ fast-EFI tests & Python <-> C 96 MiB parity)
+# Or step by step
+bash tools/build_selector.sh
+bash tools/build_android_tools.sh
+python3 tools/prepare_pogo.py --download -o build/pogo_fw.lz4
+bash tools/package_release.sh
+
+# Self-contained verification suite (no external images; optional PIANO_REAL_IMAGES_DIR for real-image detection)
 bash tests/run_tests.sh
 ```
+
+---
+
+## Lite: bundled keyboard firmware and BootShim notes
+
+All three release artifacts include `pogo_fw.lz4`, converted from the pinned upstream OEM WN8030 binary, together with `policy.json`. No third-party OS payload is included. The OEM firmware is not covered by the BSD source license; redistribution rights have not been independently established. See [third-party notices](vendor/sunuefi/README.md).
+
+Since v2.0.0 no BootShim is bundled: imported UEFI images must carry their own BootShim matching their FD_BASE / FD_SIZE (official SunUEFI, Project Mu, EDK2 and UniXNU releases do). Raw `.fd` files without a BootShim are rejected. The following commands are only needed for source builds or manual firmware regeneration.
+
+```bash
+python3 tools/prepare_pogo.py --download -o pogo_fw.lz4
+# or: python3 tools/prepare_pogo.py --input MCU_Upgrade.bin -o pogo_fw.lz4
+```
+
+Place the result in payload/ for offline use, or explicitly copy it as root to the installed module's `/data/adb/modules/piano_multiboot/payload/pogo_fw.lz4` and reinstall the wrapper via WebUI. Copying alone does not change BOOT; the preparation tool performs no device I/O. A verified global Pogo firmware in the active payload directory takes priority over firmware embedded in an entry so updates take effect.
 
 ---
 
@@ -119,14 +150,3 @@ bash tests/run_tests.sh
 ## License
 
 Licensed under **[BSD-2-Clause-Patent](LICENSE)**. Please preserve original copyright & SPDX headers and maintain attribution links to [Project SunUEFI](https://github.com/slwyts/Project-SunUEFI) when redistributing or deriving from this work.
-
-## Lite: BootShim and bundled keyboard firmware
-
-Lite and PC bundles include a source-built BSD-2-Clause-Patent SunUEFI BootShim for compatible FDs linked at 0xA7100000 with size 0x300000. Other FDs require a matching shim or a pre-wrapped payload. See [vendor/sunuefi](vendor/sunuefi). Lite and PC release bundles include pogo_fw.lz4, converted from the pinned upstream OEM WN8030 binary. No third-party OS payload is included. The OEM firmware is not covered by the BSD source license; redistribution rights have not been independently established. See [third-party notices](vendor/sunuefi/README.md). The following commands are only needed for source builds or manual regeneration.
-
-```bash
-python3 tools/prepare_pogo.py --download -o pogo_fw.lz4
-# or: python3 tools/prepare_pogo.py --input MCU_Upgrade.bin -o pogo_fw.lz4
-```
-
-For the PC bundle omit tools/ from the script path. Place the result in payload/ for offline use, or explicitly copy it as root to the installed module's `/data/adb/modules/piano_multiboot/payload/pogo_fw.lz4` and reinstall the wrapper via WebUI. Copying alone does not change BOOT; the preparation tool performs no device I/O. A verified global Pogo firmware in the active payload directory takes priority over firmware embedded in an entry so updates take effect.

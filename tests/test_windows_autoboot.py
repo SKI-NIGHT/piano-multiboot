@@ -109,16 +109,6 @@ def test_foreign_startup_marker():
     assert markers == [b"vendor marker"]
 
 
-def make_legacy(payload):
-    h = pm.parse_uefi_pkg(payload)
-    out = bytearray(payload)
-    out[:pm.PAGE] = bytes(pm.PAGE)
-    struct.pack_into("<16sII10Q", out, 0, b"PIANO-WINAUXv1", 1, 160,
-                     len(out), *h.params, h.pogo_rel, h.pogo_bytes)
-    out[112:144] = pm.hashlib.sha256(out[pm.PAGE:]).digest()
-    return bytes(out)
-
-
 def test_import(root, native):
     kernel = bytearray(random.Random(0).randbytes(4096) + bytes(0x100000 - 4096))
     kernel[56:60] = b"ARMd"
@@ -141,7 +131,7 @@ def test_import(root, native):
         raw_source.write_bytes(raw)
         for tool, args in tools:
             output = root / "aux.uefi"
-            for source in (raw_source, root / "modern.uefi", root / "legacy.bin"):
+            for source in (raw_source, root / "modern.uefi"):
                 for mode in (None, -1, 0, 3, 60):
                     flags = [] if mode is None else ["--direct-windows", str(int(mode >= 0))]
                     if mode is not None and mode >= 0:
@@ -160,7 +150,6 @@ def test_import(root, native):
                         # Keep the raw-default kernel encoding of each importer in the seed package.
                         baseline = parts
                         (root / "modern.uefi").write_bytes(payload)
-                        (root / "legacy.bin").write_bytes(make_legacy(payload))
                     info = pm.inspect_uefi_bytes(payload)
                     if mode is None and source == raw_source and not custom:
                         assert info["has_autoboot"] and info["windows_menu_seconds"] == 3

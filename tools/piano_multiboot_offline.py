@@ -8,19 +8,19 @@ Strictly offline file-to-file tool (NO ADB, NO Fastboot, NO block-device I/O).
   - PIANO-NEXTv1 v2 (8 KiB dual-page atomic target + HiddenMask + CRC32)
   - PIANO-RSTRv1 v3 (320 B lossless stock Android BOOT catalog + SHA-256)
   - PIANO-UEFIv1   (256 B self-verifying unified UEFI/AuxOS container)
-  - Lossless migration from legacy PIANO-MULTIv1 / PIANO-DUALv1 / SUNUEFI-SPLITv1
+  - Lossless migration from official SunUEFI SUNUEFI-SPLITv1 combined BOOT
 
 Subcommands:
-  status           Inspect a 96 MiB boot.img (stock, MultiBoot v2, or legacy)
-  install          Pack stock/wrapped/legacy boot.img into MultiBoot v2 image
-  add              Add a built-in or custom OS/UEFI entry to a MultiBoot v2 image
+  status           Inspect a 96 MiB boot.img (stock, MultiBoot v2, or SunUEFI combined)
+  install          Pack stock / MultiBoot v2 / SunUEFI combined boot.img into MultiBoot v2 image
+  add              Add an OS/UEFI entry to a MultiBoot v2 image
   remove           Remove a secondary entry (1..5) and reclaim BOOT space
   upgrade          Replace an existing entry's UEFI/AuxOS payload in place
   rename           Change an existing secondary entry's name/icon/accent
   switch           Update PIANO-NEXTv1 v2 target and/or menu HiddenMask (8 KiB)
   restore          Losslessly reconstruct exact 96 MiB stock Android boot.img
-  inspect-uefi     Inspect any .uefi / AuxOS .img / SunUEFI / UniXNU / raw .fd
-  pack-uefi        Convert any supported UEFI/AuxOS file into PIANO-UEFIv1 .uefi
+  inspect-uefi     Inspect a .uefi / SunUEFI boot.img / AuxiliaryOS .img / BootShim UEFI file
+  pack-uefi        Convert a supported file into a PIANO-UEFIv1 .uefi
   extract-entries  Export embedded PIANO-UEFIv1 payloads + entries.conf from boot.img
 """
 
@@ -59,16 +59,11 @@ AVB_RESERVE_BYTES = 69632
 UEFI_HDR_SIZE = 256
 UEFI_FD_3MB = 3 * 1024 * 1024
 
-LEGACY_MULTIV1_META_SZ = 256
-LEGACY_DUAL_META_SIZE = 176
-LEGACY_DUAL_CAT_HEADER = 256
-LEGACY_SUN_CAT_HEADER = 320
+SUN_CAT_HEADER = 320
 
 MULTIV2_MAGIC = b"PIANO-MULTIv2\0\0\0"
-MULTIV1_MAGIC = b"PIANO-MULTIv1\0\0\0"
 CATALOG_MAGIC = b"PIANO-RSTRv1\0\0\0\0"
 REQUEST_MAGIC = b"PIANO-NEXTv1\0\0\0\0"
-LEGACY_DUAL_MAGIC = b"PIANO-DUALv1\0\0\0\0"
 SUN_SPLIT_MAGIC = b"SUNUEFI-SPLITv1\0"
 SUN_RSTR_MAGIC = b"SUNUEFI-RSTRv1\0\0"
 UEFI_MAGIC = b"PIANO-UEFIv1\0\0\0\0"
@@ -199,8 +194,7 @@ exit 0
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_PAYLOAD_CANDIDATES = [
-    SCRIPT_DIR.parent / "build" / "profile-quad" / "payload",
-    SCRIPT_DIR.parent / "build" / "profile-dual" / "payload",
+    SCRIPT_DIR.parent / "build" / "profile-lite" / "payload",
     SCRIPT_DIR / "payload",
 ]
 
@@ -832,21 +826,46 @@ def _parse_auxos_img(raw: bytes) -> Tuple[bytes, bytes, bytes, bool]:
 
 
 
-def legacy_aux_components(raw: bytes) -> Tuple[bytes, int, bytes, bytes, bytes]:
-    if len(raw) < PAGE + 64 or struct.unpack_from("<IIQ", raw, 16) != (1, 160, len(raw)):
-        raise OfflineToolError("Invalid PIANO-WINAUXv1 header.")
-    if hashlib.sha256(memoryview(raw)[PAGE:]).digest() != raw[112:144]:
-        raise OfflineToolError("PIANO-WINAUXv1 SHA-256 mismatch.")
-    k, kc, kr, d, ds, i, il, po, pl = struct.unpack_from("<9Q", raw, 32)
-    if not (PAGE <= k and kc >= 64 and 0x100000 <= kr <= 0x4000000 and
-            k + kc <= d and ds >= 64 and d + ds <= i and 4096 <= il <= 0x100000 and
-            i + il <= len(raw) and
-            ((po == pl == 0) or (i + il <= po and pl >= 64 and po + pl <= len(raw)))):
-        raise OfflineToolError("Invalid PIANO-WINAUXv1 component extents.")
-    return raw[k:k + kc], kr, raw[d:d + ds], raw[i:i + il], raw[po:po + pl]
+def inspect_sunuefi_split(raw: bytes) -> Tuple[Optional[Tuple[int, int, int, int, int, int]], str]:
+    """Locates SUNUEFI-SPLITv1 inside an official combined boot.img.
+
+    Returns ((shim_off, shim_bytes, fd_off, fd_bytes, app_off, app_bytes), "") with
+    image-relative offsets, or (None, error).
+    """
+    if len(raw) < 2 * PAGE or raw[0:8] != b"ANDROID!":
+        return None, "not an ANDROID! boot image"
+    kbytes = struct.unpack_from("<I", raw, 8)[0]
+    if kbytes >= 2 * PAGE and PAGE + kbytes <= len(raw):
+        k = memoryview(raw)[PAGE : PAGE + kbytes]
+        b = struct.unpack_from("<I", k, 4)[0]
+        if (b >> 26) == 5:
+            disp = b & 0x3FFFFFF
+            if disp & 0x2000000:
+                disp -= 0x4000000
+            sel = 4 + disp * 4
+            if 2 * PAGE <= sel < kbytes:
+                scan = min(kbytes - sel, 131072)
+                for i in range(0, scan - 128 + 1, 4):
+                    m = k[sel + i : sel + i + 128]
+                    if bytes(m[0:16]) != SUN_SPLIT_MAGIC or struct.unpack_from("<II", m, 16) != (1, 128):
+                        continue
+                    soff, sbytes, fbytes, aoff, abytes = struct.unpack_from("<5Q", m, 48)
+                    if (64 <= sbytes <= PAGE and fbytes >= 0x10000 and
+                            soff <= kbytes and sbytes + fbytes <= kbytes - soff and
+                            aoff <= kbytes and abytes <= kbytes - aoff and
+                            verify_sunuefi_app(bytes(k[aoff : aoff + abytes]))):
+                        return (PAGE + soff, sbytes, PAGE + soff + sbytes, fbytes, PAGE + aoff, abytes), ""
+                    return None, "SUNUEFI-SPLITv1 extents or SUNUEFI-APPv1 integrity invalid"
+    return None, "ANDROID! boot.img does not contain a SUNUEFI-SPLITv1 descriptor"
 
 
-def inspect_uefi_bytes(raw: bytes, kind_hint: str = "") -> dict:
+UNSUPPORTED_IMPORT_MSG = (
+    "unsupported file (expected PIANO-UEFIv1 .uefi, official SunUEFI boot.img, "
+    "AuxiliaryOS .img, or a UEFI image with its own BootShim)"
+)
+
+
+def inspect_uefi_bytes(raw: bytes) -> dict:
     res = {
         "valid": False,
         "source_format": "",
@@ -854,8 +873,6 @@ def inspect_uefi_bytes(raw: bytes, kind_hint: str = "") -> dict:
         "suggested_name": "UEFI",
         "suggested_icon": "uefi",
         "suggested_accent": "#a855f7",
-        "needs_base_sunuefi": False,
-        "needs_bootshim": False,
         "has_fvh": False,
         "has_fdt": False,
         "has_autoboot": False,
@@ -891,35 +908,7 @@ def inspect_uefi_bytes(raw: bytes, kind_hint: str = "") -> dict:
             res.update(aux_autoboot_status(raw[i:i + il]))
         return res
 
-    if raw[:16] == b"PIANO-WINAUXv1\0\0":
-        try:
-            _, _, _, initrd, pogo = legacy_aux_components(raw)
-        except OfflineToolError as exc:
-            res["error"] = str(exc)
-            return res
-        res.update(valid=True, source_format="legacy_winaux", kind="auxos",
-                   suggested_name="WINDOWS", suggested_icon="windows", suggested_accent="#38bdf8",
-                   payload_bytes=len(raw), pogo_bytes=len(pogo), **aux_autoboot_status(initrd))
-        return res
-
-    # 2. Standalone SUNUEFI-APPv1 (app.bin)
-    if raw[0:16] == APP_MAGIC:
-        if not verify_sunuefi_app(raw):
-            res["error"] = "Invalid SUNUEFI-APPv1 header or SHA-256."
-            return res
-        res.update(
-            valid=True,
-            source_format="sunuefi_app",
-            kind="uefi_sunuefi",
-            suggested_name="LINUX",
-            suggested_icon="linux",
-            suggested_accent="#f59e0b",
-            needs_base_sunuefi=True,
-            payload_bytes=len(raw),
-        )
-        return res
-
-    # 3. ANDROID! image (AuxiliaryOS v0..v2 or wrapped SunUEFI/MultiBoot boot.img)
+    # 2. ANDROID! image: AuxiliaryOS (v0..v2) or official SunUEFI combined boot.img (v3/v4)
     if len(raw) >= 2 * PAGE and raw[0:8] == b"ANDROID!":
         hver = struct.unpack_from("<I", raw, 40)[0]
         if hver in (0, 1, 2):
@@ -939,90 +928,57 @@ def inspect_uefi_bytes(raw: bytes, kind_hint: str = "") -> dict:
                 payload_bytes=len(kraw) + len(dtb) + len(initrd),
             )
             return res
-        res["error"] = "v3/v4 ANDROID! boot.img cannot be imported directly as a UEFI payload (use extract-entries first)."
+        split, err = inspect_sunuefi_split(raw)
+        if split:
+            res.update(
+                valid=True,
+                source_format="sunuefi_boot_img",
+                kind="uefi_sunuefi",
+                suggested_name="LINUX",
+                suggested_icon="linux",
+                suggested_accent="#f59e0b",
+                payload_bytes=split[1] + split[3] + split[5],
+            )
+            return res
+        res["error"] = f"{err}; {UNSUPPORTED_IMPORT_MSG}"
         return res
 
-    # 4. Raw UEFI FD / BootShim+FD / UniXNU binary (contains _FVH in first 64 KiB)
+    # 3. BootShim + UEFI FD (+ optional appended DTB), e.g. UniXNU / Project Mu builds
     if 0x20000 <= len(raw) <= 0x1000000:
         fvh_off = raw[:65536].find(b"_FVH")
         if fvh_off != -1:
             has_fdt = len(raw) > 0x100000 and raw[0x100000:].find(b"\xd0\x0d\xfe\xed") != -1
             has_shim = fvh_off >= 0x80 and (struct.unpack_from("<I", raw, 0)[0] != 0 or struct.unpack_from("<I", raw, 4)[0] != 0)
-            want_sun = kind_hint.lower() in ("linux", "sunuefi")
             res["has_fvh"] = True
             res["has_fdt"] = has_fdt
-            if len(raw) == UEFI_FD_3MB and not has_shim and want_sun:
-                res.update(
-                    valid=True,
-                    source_format="sunuefi_fd",
-                    kind="uefi_sunuefi",
-                    suggested_name="LINUX",
-                    suggested_icon="linux",
-                    suggested_accent="#f59e0b",
-                    needs_base_sunuefi=True,
-                    payload_bytes=len(raw),
-                )
-                return res
             if has_shim and has_fdt:
-                res.update(
-                    valid=True,
-                    source_format="unixnu_bin",
-                    kind="uefi_raw",
-                    suggested_name="MACOS",
-                    suggested_icon="macos",
-                    suggested_accent="#60a5fa",
-                    payload_bytes=len(raw),
-                )
+                res.update(valid=True, source_format="unixnu_bin", kind="uefi_raw",
+                           suggested_name="MACOS", suggested_icon="macos", suggested_accent="#60a5fa",
+                           payload_bytes=len(raw))
                 return res
             if has_shim:
-                res.update(
-                    valid=True,
-                    source_format="uefi_bootshim_fd",
-                    kind="uefi_raw",
-                    suggested_name="UEFI",
-                    suggested_icon="uefi",
-                    suggested_accent="#a855f7",
-                    payload_bytes=len(raw),
-                )
+                res.update(valid=True, source_format="uefi_bootshim_fd", kind="uefi_raw",
+                           suggested_name="UEFI", suggested_icon="uefi", suggested_accent="#a855f7",
+                           payload_bytes=len(raw))
                 return res
-            res.update(
-                valid=True,
-                source_format="raw_uefi_fd",
-                kind="uefi_raw",
-                suggested_name="UEFI",
-                suggested_icon="uefi",
-                suggested_accent="#a855f7",
-                needs_bootshim=True,
-                payload_bytes=len(raw),
-            )
+            res["error"] = ("UEFI FD without an embedded BootShim is not supported; "
+                            "use an image that carries its own BootShim")
             return res
 
-    res["error"] = "Unrecognized file format (expected .uefi / AuxiliaryOS .img / SunUEFI app.bin|fd.bin / UniXNU .bin / raw UEFI .fd)."
+    res["error"] = UNSUPPORTED_IMPORT_MSG
     return res
-
-
-def extract_pogo_from_uefi(buf: bytes) -> bytes:
-    if len(buf) >= PAGE + 64 and buf[0:16] == UEFI_MAGIC:
-        pogo_rel, pogo_bytes = struct.unpack_from("<QQ", buf, 120)
-        if pogo_rel >= PAGE and pogo_bytes >= 64 and pogo_rel + pogo_bytes <= len(buf):
-            return buf[pogo_rel : pogo_rel + pogo_bytes]
-    return b""
 
 
 def build_uefi_container(
     raw: bytes,
     *,
-    kind_hint: str = "",
     opt_name: Optional[str] = None,
     opt_icon: Optional[str] = None,
     opt_accent: Optional[str] = None,
     direct_windows: Optional[bool] = None,
     windows_menu_seconds: Optional[int] = None,
-    base_uefi: bytes = b"",
-    bootshim: bytes = b"",
-    pogo_lz4: bytes = b"",
 ) -> Tuple[bytes, dict]:
-    info = inspect_uefi_bytes(raw, kind_hint)
+    info = inspect_uefi_bytes(raw)
     if not info["valid"]:
         raise OfflineToolError(f"Unsupported or corrupt UEFI/OS input: {info['error']}")
 
@@ -1043,8 +999,9 @@ def build_uefi_container(
 
     fmt = info["source_format"]
     mode = effective_windows_menu(direct_windows, windows_menu_seconds)
+    meta = {"name": final_name, "icon": ICON_NAMES[final_icon], "accent": f"#{final_accent:06x}"}
 
-    # Case 1: Native PIANO-UEFIv1 -> restamp metadata if requested
+    # Case 1: Native PIANO-UEFIv1 -> restamp metadata / AuxiliaryOS policy if requested
     if fmt == "piano_uefi":
         h = parse_uefi_pkg(raw)
         if h.kind == KIND_AUXOS and mode is not None:
@@ -1061,142 +1018,48 @@ def build_uefi_container(
                 h.params, h.pogo_rel, h.pogo_bytes,
             )
             out = bytes(buf)
-        return out, {
-            **info,
-            "name": final_name,
-            "icon": ICON_NAMES[final_icon],
-            "accent": f"#{final_accent:06x}",
-            "bytes": len(out),
-            "sha256": sha256_hex(out),
-        }
-
-    if fmt == "legacy_winaux":
-        k_lz4, k_raw_size, dtb, initrd, pogo = legacy_aux_components(raw)
-        if mode is not None:
-            initrd = rewrite_aux_autoboot(initrd, mode)
-        out = pack_aux_components(k_lz4, k_raw_size, dtb, initrd, pogo,
-                                  final_name, final_icon, final_accent)
-        return out, {
-            **info, **aux_autoboot_status(initrd),
-            "name": final_name, "icon": ICON_NAMES[final_icon],
-            "accent": f"#{final_accent:06x}", "bytes": len(out), "sha256": sha256_hex(out),
-        }
+        return out, {**info, **meta, "bytes": len(out), "sha256": sha256_hex(out)}
 
     # Case 2: AuxiliaryOS .img
     if fmt == "auxos_img":
         kraw, dtb, initrd, _ = _parse_auxos_img(raw)
         initrd = ensure_direct_windows_initrd(initrd) if mode is None else rewrite_aux_autoboot(initrd, mode)
-        out = pack_aux_components(lz4_frame_compress(kraw), len(kraw), dtb, initrd, pogo_lz4,
+        out = pack_aux_components(lz4_frame_compress(kraw), len(kraw), dtb, initrd, b"",
                                   final_name, final_icon, final_accent)
-        return out, {
-            **info, **aux_autoboot_status(initrd),
-            "name": final_name,
-            "icon": ICON_NAMES[final_icon],
-            "accent": f"#{final_accent:06x}",
-            "bytes": len(out),
-            "pogo_bytes": len(pogo_lz4),
-            "sha256": sha256_hex(out),
-        }
+        return out, {**info, **aux_autoboot_status(initrd), **meta,
+                     "bytes": len(out), "pogo_bytes": 0, "sha256": sha256_hex(out)}
 
-    # Case 3: Partial SunUEFI update (sunuefi_app or sunuefi_fd)
-    if fmt in ("sunuefi_app", "sunuefi_fd"):
-        if not base_uefi:
-            raise OfflineToolError(f"Partial SunUEFI file ({fmt}) requires --base-uefi (e.g. linux.uefi) or --payload-dir.")
-        bh = parse_uefi_pkg(base_uefi)
-        if bh.kind != KIND_UEFI_SUNUEFI:
-            raise OfflineToolError("--base-uefi must be a valid SunUEFI PIANO-UEFIv1 container.")
-        shim_b = base_uefi[bh.params[0] : bh.params[0] + bh.params[1]]
-        fd_b = base_uefi[bh.params[0] + bh.params[1] : bh.params[0] + bh.params[1] + bh.params[2]]
-        app_b = base_uefi[bh.params[3] : bh.params[3] + bh.params[4]]
-        if not pogo_lz4 and bh.pogo_bytes:
-            pogo_lz4 = base_uefi[bh.pogo_rel : bh.pogo_rel + bh.pogo_bytes]
-        if fmt == "sunuefi_app":
-            app_b = raw
-        else:
-            fd_b = raw
+    # Case 3: Official SunUEFI combined boot.img (SUNUEFI-SPLITv1)
+    if fmt == "sunuefi_boot_img":
+        split, err = inspect_sunuefi_split(raw)
+        if not split:
+            raise OfflineToolError(err)
+        s_off, s_n, f_off, f_n, a_off, a_n = split
         sf_off = PAGE
-        app_off = align_to(sf_off + len(shim_b) + len(fd_b), PAGE)
-        if pogo_lz4:
-            p_off = align_to(app_off + len(app_b), PAGE)
-            total = align_to(p_off + len(pogo_lz4), PAGE)
-        else:
-            p_off = 0
-            total = align_to(app_off + len(app_b), PAGE)
+        app_off = align_to(sf_off + s_n + f_n, PAGE)
+        total = align_to(app_off + a_n, PAGE)
         buf = bytearray(total)
-        buf[sf_off : sf_off + len(shim_b)] = shim_b
-        buf[sf_off + len(shim_b) : sf_off + len(shim_b) + len(fd_b)] = fd_b
-        buf[app_off : app_off + len(app_b)] = app_b
-        if pogo_lz4:
-            buf[p_off : p_off + len(pogo_lz4)] = pogo_lz4
+        buf[sf_off : sf_off + s_n] = raw[s_off : s_off + s_n]
+        buf[sf_off + s_n : sf_off + s_n + f_n] = raw[f_off : f_off + f_n]
+        buf[app_off : app_off + a_n] = raw[a_off : a_off + a_n]
         write_uefi_pkg_header(
             buf, KIND_UEFI_SUNUEFI, EF_PRESENT, final_icon, final_accent, final_name,
-            (sf_off, len(shim_b), len(fd_b), app_off, len(app_b), 0, 0),
-            p_off, len(pogo_lz4),
+            (sf_off, s_n, f_n, app_off, a_n, 0, 0), 0, 0,
         )
         out = bytes(buf)
-        return out, {
-            **info,
-            "name": final_name,
-            "icon": ICON_NAMES[final_icon],
-            "accent": f"#{final_accent:06x}",
-            "bytes": len(out),
-            "pogo_bytes": len(pogo_lz4),
-            "sha256": sha256_hex(out),
-        }
+        return out, {**info, **meta, "bytes": len(out), "pogo_bytes": 0, "sha256": sha256_hex(out)}
 
-    # Case 4: Generic UEFI_RAW (unixnu_bin, uefi_bootshim_fd, raw_uefi_fd)
+    # Case 4: UEFI_RAW (unixnu_bin, uefi_bootshim_fd): payload already carries its BootShim
     eflags = EF_PRESENT | (EF_ZERO_X0 if fmt == "unixnu_bin" else 0)
-    if fmt == "raw_uefi_fd":
-        if not bootshim or len(bootshim) < 64:
-            raise OfflineToolError(
-                "Raw UEFI .fd requires 432 B bootshim.bin (provide --payload-dir or --bootshim)."
-            )
-        if len(bootshim) > PAGE:
-            raise OfflineToolError("BootShim is larger than one UEFI page.")
-        if bootshim[56:60] == b"ARMd":
-            fd_base, image_size, flags = struct.unpack_from("<QQQ", bootshim, 8)
-            # The Quad UniXNU shim uses a Linux Image header with a rounded image_size.
-            unixnu_shim = (
-                len(bootshim) == 192 and fd_base == 0 and flags == 0xA
-                and struct.unpack_from("<II", bootshim) == (0x10000601, 0x1400000F)
-                and struct.unpack_from("<I", bootshim, 0x50)[0] == 0xD2A00606
-            )
-            if unixnu_shim:
-                if len(raw) != UEFI_FD_3MB or image_size != align_to(len(bootshim) + len(raw), PAGE):
-                    raise OfflineToolError("Raw UEFI .fd size does not match the UniXNU BootShim.")
-                eflags |= EF_ZERO_X0
-            elif not fd_base or fd_base & (PAGE - 1) or image_size != len(raw):
-                raise OfflineToolError("Raw UEFI .fd size does not match BootShim FD_SIZE; provide a matching shim.")
-        entry_blob = bootshim + raw
-    else:
-        entry_blob = raw
-    e_off = PAGE
-    if pogo_lz4:
-        p_off = align_to(e_off + len(entry_blob), PAGE)
-        total = align_to(p_off + len(pogo_lz4), PAGE)
-    else:
-        p_off = 0
-        total = align_to(e_off + len(entry_blob), PAGE)
+    total = align_to(PAGE + len(raw), PAGE)
     buf = bytearray(total)
-    buf[e_off : e_off + len(entry_blob)] = entry_blob
-    if pogo_lz4:
-        buf[p_off : p_off + len(pogo_lz4)] = pogo_lz4
+    buf[PAGE : PAGE + len(raw)] = raw
     write_uefi_pkg_header(
         buf, KIND_UEFI_RAW, eflags, final_icon, final_accent, final_name,
-        (e_off, len(entry_blob), 0, 0, 0, 0, 0),
-        p_off, len(pogo_lz4),
+        (PAGE, len(raw), 0, 0, 0, 0, 0), 0, 0,
     )
     out = bytes(buf)
-    return out, {
-        **info,
-        "name": final_name,
-        "icon": ICON_NAMES[final_icon],
-        "accent": f"#{final_accent:06x}",
-        "auto_prepended_bootshim": fmt == "raw_uefi_fd",
-        "bytes": len(out),
-        "pogo_bytes": len(pogo_lz4),
-        "sha256": sha256_hex(out),
-    }
+    return out, {**info, **meta, "bytes": len(out), "pogo_bytes": 0, "sha256": sha256_hex(out)}
 
 
 # ============================================================================
@@ -1493,60 +1356,44 @@ def restore_multiv2_boot(wrapped: bytes) -> Tuple[bytes, MultiV2Meta, SelectorCo
     return stock, meta, core, req_file_off
 
 
+def has_foreign_wrapper(boot: bytes) -> bool:
+    """Any other PIANO-* / SUNUEFI-* wrapper at the selector branch target is unsupported."""
+    dec = decode_branch_selector(boot)
+    if not dec:
+        return False
+    kbytes, sel = dec
+    k = memoryview(boot)[PAGE:]
+    region = bytes(k[sel : sel + min(kbytes - sel, 131072)])
+    for magic in (b"PIANO-", b"SUNUEFI-"):
+        pos = region.find(magic)
+        while pos != -1:
+            if pos % 4 == 0 and pos + 16 <= len(region):
+                return True
+            pos = region.find(magic, pos + 1)
+    return False
+
+
 def try_restore_legacy(boot: bytes) -> Tuple[Optional[str], Optional[bytes]]:
-    """Detects & losslessly restores PIANO-MULTIv1, PIANO-DUALv1, or SUNUEFI-SPLITv1."""
+    """Detects & losslessly restores an official SUNUEFI-SPLITv1 combined BOOT.
+
+    Returns ("UNSUPPORTED", None) for any other non-v2 multiboot wrapper.
+    """
     dec = decode_branch_selector(boot)
     if not dec:
         return None, None
     kbytes, sel = dec
     k = memoryview(boot)[PAGE:]
-    scan = min(kbytes - sel, 8192)
-
-    # 1. PIANO-MULTIv1
-    for i in range(0, scan - LEGACY_MULTIV1_META_SZ + 1, 4):
-        p = k[sel + i : sel + i + LEGACY_MULTIV1_META_SZ]
-        if bytes(p[0:16]) == MULTIV1_MAGIC and struct.unpack_from("<IIQ", p, 16) == (1, LEGACY_MULTIV1_META_SZ, sel):
-            pmask = struct.unpack_from("<I", p, 48)[0]
-            end = 0
-            if pmask & 2:
-                end = max(end, struct.unpack_from("<Q", p, 64)[0] + struct.unpack_from("<Q", p, 72)[0] + struct.unpack_from("<Q", p, 80)[0])
-                end = max(end, struct.unpack_from("<Q", p, 88)[0] + struct.unpack_from("<Q", p, 96)[0])
-            if pmask & 4:
-                end = max(end, struct.unpack_from("<Q", p, 104)[0] + struct.unpack_from("<Q", p, 112)[0])
-            if pmask & 8:
-                end = max(end, struct.unpack_from("<Q", p, 120)[0] + struct.unpack_from("<Q", p, 128)[0])
-            poff, pbytes = struct.unpack_from("<QQ", p, 192)
-            if poff and pbytes:
-                end = max(end, poff + pbytes)
-            cat_off = align_to(align_to(end, PAGE), 16)
-            if cat_off + CATALOG_HEADER + PAGE + 64 <= kbytes and bytes(k[cat_off : cat_off + 16]) == CATALOG_MAGIC:
-                if struct.unpack_from("<II", k, cat_off + 16) == (2, CATALOG_HEADER):
-                    st = _restore_from_rstr_catalog(boot, cat_off, kbytes, CATALOG_HEADER)
-                    return "PIANO-MULTIv1", st
-
-    # 2. PIANO-DUALv1
-    for i in range(0, scan - LEGACY_DUAL_META_SIZE + 1, 4):
-        p = k[sel + i : sel + i + LEGACY_DUAL_META_SIZE]
-        if bytes(p[0:16]) == LEGACY_DUAL_MAGIC and struct.unpack_from("<IIQ", p, 16) == (1, LEGACY_DUAL_META_SIZE, sel):
-            win_off, win_bytes = struct.unpack_from("<QQ", p, 48)
-            cat_off = align_to(win_off + win_bytes, 16)
-            if cat_off + LEGACY_DUAL_CAT_HEADER + PAGE + 64 <= kbytes and bytes(k[cat_off : cat_off + 16]) == CATALOG_MAGIC:
-                if struct.unpack_from("<II", k, cat_off + 16) == (1, LEGACY_DUAL_CAT_HEADER):
-                    st = _restore_from_rstr_catalog(boot, cat_off, kbytes, LEGACY_DUAL_CAT_HEADER)
-                    return "PIANO-DUALv1", st
-
-    # 3. SUNUEFI-SPLITv1
     sun_scan = min(kbytes - sel, 131072)
     if bytes(k[sel : sel + sun_scan]).find(SUN_SPLIT_MAGIC) != -1:
-        for off in range(PAGE, kbytes - (LEGACY_SUN_CAT_HEADER + PAGE + 64) + 1, 16):
+        for off in range(PAGE, kbytes - (SUN_CAT_HEADER + PAGE + 64) + 1, 16):
             if k[off] == ord("S") and bytes(k[off : off + 16]) == SUN_RSTR_MAGIC:
-                if struct.unpack_from("<II", k, off + 16) == (1, LEGACY_SUN_CAT_HEADER):
-                    st = _restore_from_rstr_catalog(boot, off, kbytes, LEGACY_SUN_CAT_HEADER)
+                if struct.unpack_from("<II", k, off + 16) == (1, SUN_CAT_HEADER):
+                    st = _restore_from_rstr_catalog(boot, off, kbytes, SUN_CAT_HEADER)
                     return "SUNUEFI-SPLITv1", st
         return "SUNUEFI-SPLITv1", None
-
+    if find_multiv2_meta(boot) is None and has_foreign_wrapper(boot):
+        return "UNSUPPORTED", None
     return None, None
-
 
 def compute_bundle_sha_v2(entries: Sequence[LoadedEntry]) -> bytes:
     buf = bytearray(4 + len(entries) * 64)
@@ -1859,7 +1706,6 @@ def load_selector_core_from_dir(pdir: Path) -> SelectorCore:
     sel_sha = sha256_bytes(sel)
     if sel_sha.hex() != expect_sha:
         raise OfflineToolError("selector.bin SHA-256 mismatch vs policy.json.")
-    load_payload_asset(pdir, "bootshim.bin", "bootshim_bytes", "bootshim_sha256")
     pogo = load_payload_pogo(pdir)
     return SelectorCore(sel, sel_mem, sel_meta_off, sel_sha, pogo)
 
@@ -1872,65 +1718,26 @@ def apply_payload_pogo(core: SelectorCore, pdir: Optional[Path]) -> SelectorCore
     return core
 
 
-def find_bootshim(opt_bootshim: Optional[str], pdir: Optional[Path]) -> bytes:
-    if opt_bootshim:
-        return ensure_regular_input_file(opt_bootshim, PAGE).read_bytes()
-    if pdir and (pdir / "bootshim.bin").is_file():
-        return load_payload_asset(pdir, "bootshim.bin", "bootshim_bytes", "bootshim_sha256")
-    return b""
-
-
-def find_base_sunuefi(opt_base: Optional[str], pdir: Optional[Path], fallback_entry: Optional[LoadedEntry] = None) -> bytes:
-    if opt_base:
-        return ensure_regular_input_file(opt_base, 48 * 1024 * 1024).read_bytes()
-    if fallback_entry and fallback_entry.hdr.kind == KIND_UEFI_SUNUEFI:
-        return fallback_entry.data
-    if pdir and (pdir / "linux.uefi").is_file():
-        return (pdir / "linux.uefi").read_bytes()
-    return b""
-
-
-def load_entry_from_file_or_builtin(
+def load_entry_from_file(
     spec_path: str,
     *,
     pdir: Optional[Path],
     opt_name: Optional[str] = None,
     opt_icon: Optional[str] = None,
     opt_accent: Optional[str] = None,
-    kind_hint: str = "",
     direct_windows: Optional[bool] = None,
     windows_menu_seconds: Optional[int] = None,
-    base_uefi: bytes = b"",
-    bootshim: bytes = b"",
-    pogo_lz4: bytes = b"",
 ) -> LoadedEntry:
-    # Support short built-in aliases: linux / macos / windows / builtin:linux
-    key = spec_path.strip()
-    if key.lower().startswith("builtin:"):
-        key = key[8:]
-    if key.lower() in ("linux", "macos", "windows"):
-        if not pdir:
-            raise OfflineToolError(f"Built-in '{key}' requires --payload-dir.")
-        cand = pdir / f"{key.lower()}.uefi"
-        if not cand.is_file():
-            raise OfflineToolError(f"Built-in payload not found in {pdir}: {cand.name}")
-        raw = cand.read_bytes()
-    else:
-        p = Path(spec_path)
-        if not p.is_file() and pdir and (pdir / spec_path).is_file():
-            p = pdir / spec_path
-        raw = ensure_regular_input_file(str(p), 128 * 1024 * 1024).read_bytes()
-
+    p = Path(spec_path)
+    if not p.is_file() and pdir and (pdir / spec_path).is_file():
+        p = pdir / spec_path
+    raw = ensure_regular_input_file(str(p), 128 * 1024 * 1024).read_bytes()
     uefi_bytes, meta = build_uefi_container(
         raw,
-        kind_hint=kind_hint,
         opt_name=opt_name,
         opt_icon=opt_icon,
         opt_accent=opt_accent,
         direct_windows=direct_windows, windows_menu_seconds=windows_menu_seconds,
-        base_uefi=base_uefi,
-        bootshim=bootshim,
-        pogo_lz4=pogo_lz4,
     )
     hdr = parse_uefi_pkg(uefi_bytes)
     return LoadedEntry(
@@ -1940,7 +1747,6 @@ def load_entry_from_file_or_builtin(
         icon=parse_icon(meta["icon"], hdr.icon_kind),
         accent=int(meta["accent"].lstrip("#"), 16),
     )
-
 
 def extract_loaded_entries_from_boot(boot: bytes, meta: MultiV2Meta) -> List[LoadedEntry]:
     k = memoryview(boot)[PAGE:]
@@ -2119,7 +1925,7 @@ def inspect_boot_image(data: bytes, pdir: Optional[Path] = None) -> dict:
 
 
 def extract_stock_and_context(data: bytes) -> Tuple[bytes, str, Optional[SelectorCore], List[LoadedEntry], int, int]:
-    """From stock / MultiBoot v2 / legacy image -> (stock, migrated_from, embedded_core, existing_entries, target, hidden)."""
+    """From stock / MultiBoot v2 / SunUEFI image -> (stock, migrated_from, embedded_core, existing_entries, target, hidden)."""
     if find_multiv2_meta(data):
         stock, meta, core, req_off = restore_multiv2_boot(data)
         entries = extract_loaded_entries_from_boot(data, meta)
@@ -2130,7 +1936,9 @@ def extract_stock_and_context(data: bytes) -> Tuple[bytes, str, Optional[Selecto
     leg_fmt, leg_stock = try_restore_legacy(data)
     if leg_fmt:
         if leg_stock is None:
-            raise OfflineToolError(f"Detected legacy {leg_fmt} image, but RSTRv1 restoration failed.")
+            if leg_fmt == "UNSUPPORTED":
+                raise OfflineToolError("Unsupported legacy multiboot wrapper; flash the matching stock BOOT first.")
+            raise OfflineToolError(f"Detected {leg_fmt} image, but its restore catalog verification failed.")
         return leg_stock, leg_fmt, None, [], 0, 0
     parse_stock_boot(data)
     return data, "stock", None, [], 0, 0
@@ -2195,7 +2003,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
     else:
         leg_fmt, stock = try_restore_legacy(data)
         if not leg_fmt or stock is None:
-            raise OfflineToolError("Input is not a restorable PIANO-MULTIv2 / legacy wrapped boot image.")
+            raise OfflineToolError("Input is not a restorable PIANO-MULTIv2 / SUNUEFI-SPLITv1 boot image.")
         src_fmt = leg_fmt
     write_file_verified(out, stock)
     si = parse_stock_boot(stock)
@@ -2234,30 +2042,16 @@ def cmd_install(args: argparse.Namespace) -> int:
             specs.append(parse_entry_spec(s))
     for es in args.entry or []:
         specs.append(parse_entry_spec(es))
-    if not specs and args.preset != "none":
-        if args.preset == "dual":
-            specs = [(None, None, None, "windows")]
-        elif args.preset == "quad":
-            specs = [(None, None, None, "linux"), (None, None, None, "macos"), (None, None, None, "windows")]
-        else:
-            # Auto: use available built-ins in payload-dir
-            if pdir:
-                for k in ("linux", "macos", "windows"):
-                    if (pdir / f"{k}.uefi").is_file():
-                        specs.append((None, None, None, k))
     if len(specs) > MAX_ENTRIES - 1:
         raise OfflineToolError(f"At most {MAX_ENTRIES - 1} secondary entries allowed (got {len(specs)}).")
 
-    shim = find_bootshim(args.bootshim, pdir)
-    base_sun = find_base_sunuefi(args.base_uefi, pdir)
     loaded: List[LoadedEntry] = []
     for nm, ic, ac, sp in specs:
         loaded.append(
-            load_entry_from_file_or_builtin(
+            load_entry_from_file(
                 sp, pdir=pdir, opt_name=nm, opt_icon=ic, opt_accent=ac,
                 direct_windows=None if args.direct_windows is None else bool(args.direct_windows),
                 windows_menu_seconds=args.windows_menu_seconds,
-                base_uefi=base_sun, bootshim=shim,
             )
         )
 
@@ -2304,13 +2098,10 @@ def cmd_add(args: argparse.Namespace) -> int:
     if not core:
         raise OfflineToolError("Input is not wrapped yet and no --payload-dir found for selector.bin.")
 
-    shim = find_bootshim(args.bootshim, pdir)
-    base_sun = find_base_sunuefi(args.base_uefi, pdir)
-    new_le = load_entry_from_file_or_builtin(
+    new_le = load_entry_from_file(
         args.file, pdir=pdir, opt_name=args.name, opt_icon=args.icon, opt_accent=args.accent,
-        kind_hint=args.kind_hint or "", direct_windows=None if args.direct_windows is None else bool(args.direct_windows),
+        direct_windows=None if args.direct_windows is None else bool(args.direct_windows),
         windows_menu_seconds=args.windows_menu_seconds,
-        base_uefi=base_sun, bootshim=shim,
     )
     entries.append(new_le)
     packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=prev_t, init_hidden=prev_h)
@@ -2380,9 +2171,6 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
     if req_off >= 0:
         _, prev_t, prev_h, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
 
-    shim = find_bootshim(args.bootshim, pdir)
-    base_sun = find_base_sunuefi(args.base_uefi, pdir, fallback_entry=old)
-    hint = ICON_NAMES[old.icon] if old.icon in (ICON_LINUX, ICON_MACOS, ICON_WINDOWS) else ""
     if settings_only:
         if old.hdr.kind != KIND_AUXOS:
             raise OfflineToolError("Choose an AuxiliaryOS entry.")
@@ -2390,12 +2178,11 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
             old.data, direct_windows=bool(args.direct_windows), windows_menu_seconds=args.windows_menu_seconds)
         new_le = LoadedEntry(blob, parse_uefi_pkg(blob), old.name, old.icon, old.accent)
     else:
-        new_le = load_entry_from_file_or_builtin(
+        new_le = load_entry_from_file(
             args.file, pdir=pdir,
             opt_name=old.name, opt_icon=ICON_NAMES[old.icon], opt_accent=f"{old.accent:06X}",
-            kind_hint=hint, direct_windows=None if args.direct_windows is None else bool(args.direct_windows),
+            direct_windows=None if args.direct_windows is None else bool(args.direct_windows),
             windows_menu_seconds=args.windows_menu_seconds,
-            base_uefi=base_sun, bootshim=shim,
         )
     entries[idx] = new_le
     core = load_selector_core_from_dir(pdir) if (pdir and args.update_selector) else embedded_core
@@ -2488,7 +2275,7 @@ def cmd_switch(args: argparse.Namespace) -> int:
 
 def cmd_inspect_uefi(args: argparse.Namespace) -> int:
     inp = ensure_regular_input_file(args.file, 128 * 1024 * 1024)
-    res = inspect_uefi_bytes(inp.read_bytes(), args.kind_hint or "")
+    res = inspect_uefi_bytes(inp.read_bytes())
     res["file"] = str(inp)
     _print_result(res, args.json, f"Inspect UEFI: {inp.name}")
     return 0 if res["valid"] else 2
@@ -2500,20 +2287,13 @@ def cmd_pack_uefi(args: argparse.Namespace) -> int:
     pdir = resolve_payload_dir(args.payload_dir)
     if pdir:
         load_payload_pogo(pdir)
-    pogo = extract_pogo_from_uefi(ensure_regular_input_file(args.pogo_from).read_bytes()) if args.pogo_from else b""
-    shim = find_bootshim(args.bootshim, pdir)
-    base_sun = find_base_sunuefi(args.base_uefi, pdir)
     uefi_bytes, meta = build_uefi_container(
         inp.read_bytes(),
-        kind_hint=args.kind_hint or "",
         opt_name=args.name,
         opt_icon=args.icon,
         opt_accent=args.accent,
         direct_windows=None if args.direct_windows is None else bool(args.direct_windows),
         windows_menu_seconds=args.windows_menu_seconds,
-        base_uefi=base_sun,
-        bootshim=shim,
-        pogo_lz4=pogo,
     )
     write_file_verified(out, uefi_bytes)
     meta["operation"] = "pack-uefi"
@@ -2564,45 +2344,38 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     # status
-    s = sub.add_parser("status", help="Inspect a 96 MiB boot.img (stock, MultiBoot v2, or legacy)")
+    s = sub.add_parser("status", help="Inspect a 96 MiB boot.img (stock, MultiBoot v2, or SunUEFI combined)")
     s.add_argument("input", help="Path to 96 MiB boot image file")
     s.add_argument("--payload-dir", help="Optional payload dir to compare selector.bin SHA-256")
     s.add_argument("--json", action="store_true", help="Output JSON")
     s.set_defaults(func=cmd_status)
 
     # install
-    s = sub.add_parser("install", help="Pack stock/wrapped/legacy boot.img into MultiBoot v2 output image")
-    s.add_argument("-i", "--input", required=True, help="Input 96 MiB boot.img (stock, v2, or legacy)")
+    s = sub.add_parser("install", help="Pack stock / MultiBoot v2 / SunUEFI combined boot.img into a MultiBoot v2 image")
+    s.add_argument("-i", "--input", required=True, help="Input 96 MiB boot.img (stock, v2, or SunUEFI combined)")
     s.add_argument("-o", "--output", required=True, help="Output 96 MiB MultiBoot v2 image (must differ from --input)")
-    s.add_argument("--payload-dir", help="Payload dir containing selector.bin, policy.json, bootshim.bin, built-ins")
-    s.add_argument("--preset", choices=("auto", "dual", "quad", "none"), default="auto",
-                   help="Default built-in bundle when --entry/--entries-file are omitted (default: auto)")
+    s.add_argument("--payload-dir", help="Payload dir containing selector.bin, policy.json and pogo_fw.lz4")
     s.add_argument("--entries-file", help="entries.conf file (KEY|NAME|ICON|ACCENT|PATH)")
-    s.add_argument("--entry", action="append", help="Entry spec: built-in name, PATH, or NAME|ICON|ACCENT|PATH (repeatable, max 5)")
+    s.add_argument("--entry", action="append", help="Entry spec: PATH or NAME|ICON|ACCENT|PATH (repeatable, max 5)")
     s.add_argument("--target", help="Initial boot target: menu | android | entry:0..5 | <entry-name>")
     s.add_argument("--hidden-mask", help="Initial hidden bitmask (e.g. 0x4)")
     s.add_argument("--hide", action="append", help="Hide secondary entry (by index 1..5 or name; repeatable)")
     s.add_argument("--show", action="append", help="Show secondary entry (by index 1..5 or name; repeatable)")
     s.add_argument("--direct-windows", type=int, choices=(0, 1), help="Set Windows direct boot for AuxiliaryOS")
     s.add_argument("--windows-menu-seconds", type=int, choices=range(61), metavar="0..60")
-    s.add_argument("--base-uefi", help="Base SunUEFI .uefi for partial app.bin/fd.bin entries")
-    s.add_argument("--bootshim", help="432 B bootshim.bin for standalone raw UEFI .fd entries")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_install)
 
     # add
-    s = sub.add_parser("add", help="Add one built-in or custom OS/UEFI entry to an existing boot image")
+    s = sub.add_parser("add", help="Add one OS/UEFI entry to an existing boot image")
     s.add_argument("-i", "--input", required=True, help="Input 96 MiB boot.img")
     s.add_argument("-o", "--output", required=True, help="Output 96 MiB boot.img")
-    s.add_argument("-f", "--file", required=True, help="Built-in name (linux/macos/windows) or UEFI/AuxOS file path")
+    s.add_argument("-f", "--file", required=True, help="UEFI/AuxOS/SunUEFI file path")
     s.add_argument("--name", help="Custom card name (1..15 ASCII chars: A-Z 0-9 space - _ . +)")
     s.add_argument("--icon", choices=("linux", "macos", "windows", "uefi"), help="Card icon style")
     s.add_argument("--accent", help="Accent color RGB hex (e.g. A855F7)")
-    s.add_argument("--kind-hint", choices=("linux", "macos", "windows", "uefi"))
     s.add_argument("--direct-windows", type=int, choices=(0, 1), help="Set Windows direct boot for AuxiliaryOS")
     s.add_argument("--windows-menu-seconds", type=int, choices=range(61), metavar="0..60")
-    s.add_argument("--base-uefi", help="Base SunUEFI .uefi if importing partial app.bin/fd.bin")
-    s.add_argument("--bootshim", help="432 B bootshim.bin if importing raw .fd")
     s.add_argument("--payload-dir", help="Payload dir (auto-detected if omitted)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_add)
@@ -2622,11 +2395,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-i", "--input", required=True)
     s.add_argument("-o", "--output", required=True)
     s.add_argument("-e", "--entry", required=True, help="Entry index (1..5) or name to upgrade")
-    s.add_argument("-f", "--file", required=True, help="New .uefi / AuxOS .img / SunUEFI / UniXNU / .fd file")
+    s.add_argument("-f", "--file", required=True, help="New .uefi / SunUEFI boot.img / AuxiliaryOS .img / BootShim UEFI file")
     s.add_argument("--direct-windows", type=int, choices=(0, 1), help="Set Windows direct boot for AuxiliaryOS")
     s.add_argument("--windows-menu-seconds", type=int, choices=range(61), metavar="0..60")
-    s.add_argument("--base-uefi")
-    s.add_argument("--bootshim")
     s.add_argument("--payload-dir")
     s.add_argument("--update-selector", action="store_true")
     s.add_argument("--json", action="store_true")
@@ -2639,7 +2410,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--direct-windows", type=int, choices=(0, 1), required=True)
     s.add_argument("--windows-menu-seconds", type=int, choices=range(61), metavar="0..60")
     s.add_argument("--json", action="store_true")
-    s.set_defaults(func=cmd_upgrade, payload_dir=None, update_selector=False, bootshim=None, base_uefi=None)
+    s.set_defaults(func=cmd_upgrade, payload_dir=None, update_selector=False)
 
 
     # rename
@@ -2673,9 +2444,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_restore)
 
     # inspect-uefi
-    s = sub.add_parser("inspect-uefi", help="Inspect any UEFI / AuxOS / SunUEFI / UniXNU / raw .fd file")
+    s = sub.add_parser("inspect-uefi", help="Inspect a .uefi / SunUEFI boot.img / AuxiliaryOS .img / BootShim UEFI file")
     s.add_argument("file")
-    s.add_argument("--kind-hint", choices=("linux", "macos", "windows", "uefi"))
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_inspect_uefi)
 
@@ -2686,12 +2456,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--name")
     s.add_argument("--icon", choices=("linux", "macos", "windows", "uefi"))
     s.add_argument("--accent")
-    s.add_argument("--kind-hint", choices=("linux", "macos", "windows", "uefi"))
     s.add_argument("--direct-windows", type=int, choices=(0, 1), help="Set Windows direct boot for AuxiliaryOS")
     s.add_argument("--windows-menu-seconds", type=int, choices=range(61), metavar="0..60")
-    s.add_argument("--base-uefi")
-    s.add_argument("--bootshim")
-    s.add_argument("--pogo-from")
     s.add_argument("--payload-dir")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_pack_uefi)

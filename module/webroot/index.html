@@ -90,10 +90,6 @@
         <button id="btn-add-entry" class="btn soft sm" type="button" data-i18n="addEntryBtn">+ 新增</button>
       </div>
       <div id="entries-list" class="entries-list"></div>
-      <div id="inline-builtins-wrap" class="inline-builtins hidden">
-        <span class="muted-lbl" data-i18n="inlineBuiltinsLbl">可选内置引导（点击加入）</span>
-        <div id="inline-builtins-list" class="builtins-row"></div>
-      </div>
     </section>
 
     <!-- Section 3: Minimal Restore Action -->
@@ -118,14 +114,9 @@
         <button id="add-close" class="icon-btn sm" type="button" aria-label="Close">×</button>
       </div>
 
-      <div id="builtins-block" class="builtins-block hidden">
-        <span class="muted-lbl" data-i18n="builtinsLbl">快速添加内置预设</span>
-        <div id="builtins-list" class="builtins-row"></div>
-      </div>
-
       <div class="custom-block">
-        <span class="muted-lbl" data-i18n="customUefiLbl">或导入自定义 UEFI / AuxOS 镜像</span>
-        <p class="hint-sm" data-i18n="customUefiHint">自动识别 .uefi / AuxiliaryOS .img / SunUEFI / UniXNU / 裸 UEFI .fd（自动附加 BootShim）</p>
+        <span class="muted-lbl" data-i18n="customUefiLbl">导入 UEFI / 系统镜像</span>
+        <p class="hint-sm" data-i18n="customUefiHint">自动识别 .uefi / SunUEFI 官方 boot.img / AuxiliaryOS .img / 自带 BootShim 的 UEFI 镜像</p>
         <button id="btn-pick-new" class="btn soft full" type="button" data-i18n="pickFileBtn">从存储选择文件…</button>
 
         <div id="add-staged" class="aux-staged hidden">

@@ -8,6 +8,12 @@ selector/out/
 *.uefi
 *.fd
 *.bin
+*.lz4
+
+# Release artifacts (published via GitHub Releases, never committed)
+*.tar.gz
+/SHA256SUMS.txt
+release-dist/
 
 # Python & caches
 __pycache__/

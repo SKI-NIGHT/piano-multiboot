@@ -110,4 +110,21 @@ Stores the original 4 KiB Android boot header, original first 64 bytes of the GK
 - `pre_reboot_ota` / `pre_reboot_ota_candidate`: Update Engine (`system-updated-marker` / `bootctl` active-slot flip) or inactive-slot SHA-256 change detected before reboot; user can pre-patch inactive slot in one tap.
 - `pre_reboot_ota_patched`: Inactive slot is already wrapped with matching MultiBoot v2 core; safe to reboot.
 - `ota_in_progress`: Update Engine actively writing inactive slot (`update-state-next-data-offset != 0`); write actions blocked until OTA finishes.
-- `migrate_multiboot`: Legacy `PIANO-MULTIv1`, `PIANO-DUALv1`, or `SUNUEFI-SPLITv1` detected with verified lossless `RSTRv1` restoration.
+- `migrate_multiboot`: Official SunUEFI `SUNUEFI-SPLITv1` combined BOOT detected with verified lossless `SUNUEFI-RSTRv1` restoration. Any other non-v2 wrapper is reported as unsupported (`foreign_restorable=false`) and is never overwritten.
+
+---
+
+## 7. Supported Inputs (v2.0.0)
+
+BOOT images accepted by `install` / `restore`: stock Android v3/v4 BOOT, `PIANO-MULTIv2`, and official `SUNUEFI-SPLITv1` + `SUNUEFI-RSTRv1`.
+
+Files accepted by `import-uefi` / `pack-uefi` (identical detection in C and Python, no hints or base containers):
+
+| `source_format` | Input | Container kind |
+| --- | --- | --- |
+| `piano_uefi` | Native `PIANO-UEFIv1` `.uefi` | unchanged (metadata / AuxiliaryOS policy restamped) |
+| `sunuefi_boot_img` | Official SunUEFI combined `boot.img` (`SUNUEFI-SPLITv1`) | `UEFI_SUNUEFI` |
+| `auxos_img` | AuxiliaryOS `ANDROID!` v0..v2 image | `AUXOS` |
+| `uefi_bootshim_fd` / `unixnu_bin` | BootShim + UEFI FD (+ appended DTB for UniXNU, sets `ZERO_X0`) | `UEFI_RAW` |
+
+No BootShim is bundled; raw FDs without an embedded BootShim are rejected.

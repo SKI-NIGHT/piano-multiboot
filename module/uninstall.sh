@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Uninstall hook: restores stock BOOT if active BOOT is PIANO-MULTIv2/v1 AND matches running kernel.
+# Uninstall hook: restores stock BOOT if the active BOOT is PIANO-MULTIv2 AND matches the running kernel.
 MODPATH=${0%/*}
 ui_print() { echo "$*"; }
 [ -x "$MODPATH/bin/piano-multiboot-repack" ] && [ -r "$MODPATH/common.sh" ] || exit 0
@@ -13,7 +13,7 @@ status=$("$repack" status --device "$bootdev" 2>/dev/null) || {
   echo "Piano MultiBoot: 无法读取当前 BOOT，保留配置与备份。"
   return 0
 }
-if printf '%s' "$status" | grep -qE '"wrapped":true|"foreign_restorable":true'; then
+if printf '%s' "$status" | grep -q '"wrapped":true'; then
   if "$repack" restore --device "$bootdev" --require-running-kernel --execute >/dev/null 2>&1; then
     echo "Piano MultiBoot: 已无损还原当前系统原厂 BOOT ($slot)。"
   else

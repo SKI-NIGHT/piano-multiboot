@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* Native on-device AuxiliaryOS (.img / .bin) validator & PIANO-WINAUXv1 converter. */
+/* Native on-device AuxiliaryOS ANDROID! boot.img validator & component packer. */
 #ifndef PIANO_AUX_IMPORT_H
 #define PIANO_AUX_IMPORT_H
 #include "gzip_inflate.h"
@@ -15,7 +15,6 @@
 
 struct aux_inspect_result {
   int valid;
-  int is_prepacked_winaux;
   int has_autoboot;
   int dtb_matches_piano;
   uint64_t kernel_raw_bytes;
@@ -117,53 +116,15 @@ static size_t append_cpio_entry(uint8_t *dst, const char *name, uint32_t mode,
   return p;
 }
 
-/* Validate either a raw AuxiliaryOS v0 boot.img OR a pre-packed PIANO-WINAUXv1 .bin */
+/* Validate a raw AuxiliaryOS ANDROID! boot.img */
 static struct aux_inspect_result inspect_aux_buffer(const uint8_t *buf, size_t len, uint8_t **out_raw_kernel) {
   struct aux_inspect_result r;
   memset(&r, 0, sizeof(r));
   if (out_raw_kernel) *out_raw_kernel = NULL;
 
-  /* Case A: Pre-packed PIANO-WINAUXv1 binary */
-  if (len >= 4096u + 64u && !memcmp(buf, "PIANO-WINAUXv1\0", 16)) {
-    if (aux_le32(buf + 16) != 1u || aux_le32(buf + 20) != 160u || aux_le64(buf + 24) != len) {
-      snprintf(r.error, sizeof(r.error), "PIANO-WINAUXv1 header invalid or truncated");
-      return r;
-    }
-    uint8_t psha[32];
-    piano_sha256(buf + 4096u, len - 4096u, psha);
-    if (memcmp(psha, buf + 112, 32)) {
-      snprintf(r.error, sizeof(r.error), "PIANO-WINAUXv1 internal SHA-256 mismatch");
-      return r;
-    }
-    uint64_t ko = aux_le64(buf + 32), kb = aux_le64(buf + 40);
-    uint64_t ks = aux_le64(buf + 48), d = aux_le64(buf + 56), ds = aux_le64(buf + 64);
-    uint64_t i = aux_le64(buf + 72), is = aux_le64(buf + 80);
-    uint64_t po = aux_le64(buf + 88), ps = aux_le64(buf + 96);
-    if (ko < 4096u || ko > len || kb < 64u || kb > len - ko ||
-        ks < 0x100000u || ks > 0x4000000u ||
-        d < ko + kb || d > len || ds < 64u || ds > len - d ||
-        i < d + ds || i > len || is < 4096u || is > 0x100000u || is > len - i ||
-        (ps && (po < i + is || po > len || ps < 64u || ps > len - po)) || (!ps && po)) {
-      snprintf(r.error, sizeof(r.error), "PIANO-WINAUXv1 invalid component extents");
-      return r;
-    }
-    r.valid = 1;
-    r.is_prepacked_winaux = 1;
-    r.dtb_matches_piano = 1;
-    r.kernel_raw_bytes = aux_le64(buf + 48);
-    r.dtb_bytes = aux_le64(buf + 64);
-    r.initrd_bytes = aux_le64(buf + 80);
-    r.pogo_fw_bytes = aux_le64(buf + 96);
-    r.initrd_off = (size_t)i;
-    r.initrd_len = (size_t)is;
-    cpio_find_trailer(buf + i, (size_t)is, NULL, NULL, &r.has_autoboot, NULL);
-    snprintf(r.dtb_model, sizeof(r.dtb_model), "PIANO-WINAUXv1 container");
-    return r;
-  }
-
   /* Case B: Raw AuxiliaryOS Android boot.img v0 */
   if (len < 4096u || memcmp(buf, "ANDROID!", 8)) {
-    snprintf(r.error, sizeof(r.error), "Not an ANDROID! boot image or PIANO-WINAUXv1 file");
+    snprintf(r.error, sizeof(r.error), "Not an ANDROID! boot image");
     return r;
   }
   uint32_t ksize = aux_le32(buf + 8), rsize = aux_le32(buf + 16);
@@ -353,7 +314,9 @@ static int aux_menu_seconds(const uint8_t *rd, size_t len) {
   return -1;
 }
 
-/* Package already-compressed components without changing kernel, DTB or Pogo bytes. */
+/* Package already-compressed components without changing kernel, DTB or Pogo bytes.
+ * Page 0 receives a scratch layout (fields at 24..103, SHA at 112) that callers
+ * immediately replace with a PIANO-UEFIv1 header via write_uefi_pkg_header(). */
 static int pack_aux_components(const uint8_t *klz4, size_t klz4_len, size_t kraw_len,
                                const uint8_t *dtb, size_t dtb_len, const uint8_t *rd, size_t rd_len,
                                const uint8_t *pogo, size_t pogo_len,
@@ -369,9 +332,6 @@ static int pack_aux_components(const uint8_t *klz4, size_t klz4_len, size_t kraw
   memcpy(out + d_off, dtb, dtb_len);
   memcpy(out + i_off, rd, rd_len);
   if (p_off) memcpy(out + p_off, pogo, pogo_len);
-  memcpy(out, "PIANO-WINAUXv1\0", 16);
-  uint32_t ver = 1u, hsz = 160u;
-  memcpy(out + 16, &ver, 4); memcpy(out + 20, &hsz, 4);
   uint64_t fields[11] = {
     total, k_off, klz4_len, kraw_len, d_off, dtb_len, i_off, rd_len,
     p_off, p_off ? pogo_len : 0u, 0u
@@ -397,27 +357,13 @@ static int repack_aux_components(const uint8_t *src, size_t len, const uint64_t 
   return rc;
 }
 
-static int build_winaux_from_aux_img(const uint8_t *aux_buf, size_t aux_len,
-                                     const uint8_t *pogo_lz4, size_t pogo_len, int seconds,
-                                     uint8_t **out_buf, size_t *out_len, struct aux_inspect_result *out_info) {
+static int build_aux_container(const uint8_t *aux_buf, size_t aux_len, int seconds,
+                               uint8_t **out_buf, size_t *out_len, struct aux_inspect_result *out_info) {
   uint8_t *kraw = NULL;
   struct aux_inspect_result r = inspect_aux_buffer(aux_buf, aux_len, &kraw);
   if (out_info) *out_info = r;
   if (!r.valid) { free(kraw); return -1; }
-  if (r.is_prepacked_winaux) {
-    if (seconds == -2) {
-      uint8_t *copy = malloc(aux_len);
-      if (!copy) return -1;
-      memcpy(copy, aux_buf, aux_len);
-      *out_buf = copy;
-      *out_len = aux_len;
-      return 0;
-    }
-    uint64_t p[7];
-    for (unsigned i = 0; i < 7u; ++i) p[i] = aux_le64(aux_buf + 32u + i * 8u);
-    if (repack_aux_components(aux_buf, aux_len, p, aux_le64(aux_buf+88), aux_le64(aux_buf+96),
-                              seconds, out_buf, out_len)) return -1;
-  } else {
+  {
     uint8_t *klz4 = NULL;
     size_t klz4_len = 0, rd_len = r.initrd_len;
     if (piano_lz4_frame_compress(kraw, (size_t)r.kernel_raw_bytes, &klz4, &klz4_len)) {
@@ -434,7 +380,7 @@ static int build_winaux_from_aux_img(const uint8_t *aux_buf, size_t aux_len,
     }
     int rc = pack_aux_components(klz4, klz4_len, (size_t)r.kernel_raw_bytes,
                                  aux_buf + r.dtb_off, r.dtb_len, replacement ? replacement : rd, rd_len,
-                                 pogo_lz4, pogo_len >= 64u ? pogo_len : 0u, out_buf, out_len);
+                                 NULL, 0u, out_buf, out_len);
     free(replacement);
     free(klz4);
     if (rc) return rc;

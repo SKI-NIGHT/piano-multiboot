@@ -54,9 +54,6 @@ jobs:
         run: |
           bash tools/build_selector.sh
 
-      - name: Build redistributable SunUEFI BootShim
-        run: bash tools/build_bootshim.sh
-
       - name: Prepare pinned WN8030 firmware from SunUEFI
         run: |
           python3 tools/prepare_pogo.py --download -o build/pogo_fw.lz4
@@ -78,35 +75,10 @@ jobs:
         run: |
           bash tools/build_android_tools.sh
 
-      - name: Run host unit tests, syntax checks & offline tool guards
+      - name: Run self-contained verification suite (C / Python / Shell / JS)
         run: |
           set -euo pipefail
-          echo "=== [1/4] Pre-UEFI Selector v2 host tests (1..6 OS + HiddenMask + UI render) ==="
-          gcc -O2 -std=c11 -Wall -Wextra -Werror \
-            -DPIANO_HOST_TEST -DPIANO_HOST_FRAME_PTR -DPIANO_EARLY_SPLASH -DPIANO_EARLY_CHOOSER \
-            -Iselector \
-            tests/test_selector_host.c selector/BootSelect.c selector/BootRequest.c selector/EarlySplash.c \
-            -o build/test_selector_host
-          ./build/test_selector_host
-
-          echo "=== [2/4] fast-EFI v3 host unit tests (5000+ cases) ==="
-          gcc -O2 -std=c11 -Wall -Wextra -Werror \
-            aux-fastefi/test_fastefi_v3_host.c \
-            -o build/test_fastefi_v3_host
-          ./build/test_fastefi_v3_host
-
-          echo "=== [3/4] Shell, JS & Python syntax + LF line-ending checks ==="
-          for s in module/*.sh; do sh -n "$s"; done
-          node --check module/webroot/main.js
-          python3 -m py_compile tools/*.py aux-fastefi/*.py
-
-          echo "=== [4/4] Offline Python CLI self-checks ==="
           python3 tools/sync_aux_autoboot.py --check
-          python3 tools/piano_multiboot_offline.py --help >/dev/null
-          if python3 tools/piano_multiboot_offline.py status /dev/null >/dev/null 2>&1; then
-            echo "ERROR: offline tool failed to reject /dev/null" >&2
-            exit 1
-          fi
           python3 - << 'PY'
           import sys
           sys.path.insert(0, "tools")
@@ -120,6 +92,7 @@ jobs:
                   pass
           print("Python offline validator checks PASSED!")
           PY
+          bash tests/run_tests.sh
 
       - name: Package Release Artifacts (Lite Module + ARM64 CLI + PC Offline Bundle)
         id: pkg
@@ -138,203 +111,10 @@ jobs:
             echo "Release tag must match module/module.prop (v$MOD_VER)." >&2
             exit 1
           fi
-          REL_VER="$MOD_VER"
-
-          python3 tools/build_module_zip.py --profile lite
-          python3 - << 'PY'
-          import glob, hashlib, json, zipfile
-          with zipfile.ZipFile(glob.glob("build/Piano-MultiBoot-Lite-*.zip")[0]) as z:
-              assert "payload/bootshim.bin" in z.namelist()
-              fw = z.read("payload/pogo_fw.lz4")
-              policy = json.loads(z.read("payload/policy.json"))
-              assert fw[:4] == b"\x04\x22\x4d\x18"
-              assert len(fw) == policy["pogo_fw_bytes"]
-              assert hashlib.sha256(fw).hexdigest() == policy["pogo_fw_sha256"]
-              assert not any(n.endswith((".uefi", "MCU_Upgrade.bin")) for n in z.namelist())
-          PY
-
-          DIST="build/release-dist"
-          rm -rf "$DIST"
-          mkdir -p "$DIST"
-
-          # 1. Lite module ZIP (includes pinned OEM Pogo firmware; no OS payloads)
-          cp -f "build/Piano-MultiBoot-Lite-v${MOD_VER}.zip" "$DIST/Piano-MultiBoot-Lite-v${REL_VER}.zip"
-
-          # 2. Standalone ARM64 Android CLI + selector.bin tarball
-          ARM_STAGE="build/stage-arm64"
-          rm -rf "$ARM_STAGE"
-          mkdir -p "$ARM_STAGE"
-          cp -f build/bin-arm64/piano-multiboot-repack build/bin-arm64/piano-multiboot-request \
-                build/selector.bin build/selector.json build/bootshim.bin LICENSE README.md "$ARM_STAGE/"
-          tar -czf "$DIST/piano-multiboot-cli-arm64-v${REL_VER}.tar.gz" -C "$ARM_STAGE" .
-
-          # 3. PC Offline Pure-Python + x86_64 C CLI bundle
-          PC_STAGE="build/stage-pc"
-          rm -rf "$PC_STAGE"
-          mkdir -p "$PC_STAGE/payload" "$PC_STAGE/bin-linux-x86_64"
-          cp -f tools/piano_multiboot_offline.py tools/prepare_pogo.py README.md README.en.md LICENSE "$PC_STAGE/"
-          cp -f build/profile-lite/payload/selector.bin build/profile-lite/payload/bootshim.bin build/profile-lite/payload/pogo_fw.lz4 build/profile-lite/payload/policy.json "$PC_STAGE/payload/"
-          cp -f vendor/sunuefi/README.md "$PC_STAGE/THIRD_PARTY.md"
-          cp -f build/bin-host/piano-multiboot-repack build/bin-host/piano-multiboot-request "$PC_STAGE/bin-linux-x86_64/"
-          (cd "$PC_STAGE" && zip -qr "$GITHUB_WORKSPACE/$DIST/piano-multiboot-offline-pc-v${REL_VER}.zip" .)
-
-          # 4. SHA256SUMS.txt
-          (cd "$DIST" && sha256sum Piano-MultiBoot-Lite-* piano-multiboot-cli-arm64-* piano-multiboot-offline-pc-* > SHA256SUMS.txt)
-          cat "$DIST/SHA256SUMS.txt"
-
+          DIST_DIR=build/release-dist bash tools/package_release.sh
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "rel_ver=${REL_VER}" >> "$GITHUB_OUTPUT"
+          echo "rel_ver=${MOD_VER}" >> "$GITHUB_OUTPUT"
           echo "build_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Verify Lite asset policy and C/Python import parity
-        run: |
-          set -euo pipefail
-          python3 - << 'PY'
-          import json
-          import hashlib
-          from pathlib import Path
-          import sys
-          sys.path.insert(0, "tools")
-          import piano_multiboot_offline as pm
-          p = Path("build/profile-lite/payload")
-          policy = json.loads((p / "policy.json").read_text())
-          for name, size_key, sha_key in (
-              ("bootshim.bin", "bootshim_bytes", "bootshim_sha256"),
-              ("pogo_fw.lz4", "pogo_fw_bytes", "pogo_fw_sha256"),
-          ):
-              asset = (p / name).read_bytes()
-              assert len(asset) == policy[size_key]
-              assert hashlib.sha256(asset).hexdigest() == policy[sha_key]
-          fd = bytearray(3 * 1024 * 1024)
-          fd[0x28:0x2c] = b"_FVH"
-          Path("build/test-raw.fd").write_bytes(fd)
-          raw_pogo = b"".join(hashlib.sha256(bytes([n])).digest() for n in range(4))
-          old_pogo = pm.lz4_frame_compress(raw_pogo, deterministic=True)
-          assert old_pogo == pm.lz4_frame_compress(raw_pogo, deterministic=True)
-          wrapped, _ = pm.build_uefi_container(
-              bytes(fd), opt_name="TEST", opt_icon="uefi",
-              bootshim=(p / "bootshim.bin").read_bytes(), pogo_lz4=old_pogo,
-          )
-          Path("build/test-embedded.uefi").write_bytes(wrapped)
-          PY
-          build/bin-host/piano-multiboot-repack import-uefi --file build/test-raw.fd --payload-dir build/profile-lite/payload --output build/test-c-raw.uefi
-          python3 tools/piano_multiboot_offline.py pack-uefi --file build/test-raw.fd --payload-dir build/profile-lite/payload --output build/test-python-raw.uefi
-          cmp build/test-c-raw.uefi build/test-python-raw.uefi
-          build/bin-host/piano-multiboot-repack import-uefi --file build/test-embedded.uefi --payload-dir build/profile-lite/payload --output build/test-c.uefi
-          python3 tools/piano_multiboot_offline.py pack-uefi --file build/test-embedded.uefi --payload-dir build/profile-lite/payload --output build/test-python.uefi
-          cmp build/test-c.uefi build/test-python.uefi
-          python3 - << 'PY'
-          import json
-          import struct
-          from pathlib import Path
-          import sys
-          sys.path.insert(0, "tools")
-          import piano_multiboot_offline as pm
-          payload = Path("build/profile-lite/payload")
-          for name in ("build/test-c-raw.uefi", "build/test-python-raw.uefi"):
-              assert pm.parse_uefi_pkg(Path(name).read_bytes()).pogo_bytes == 0
-          old = pm.parse_uefi_pkg(Path("build/test-embedded.uefi").read_bytes())
-          assert old.pogo_bytes > 0
-          stock = bytearray(pm.BOOT_BYTES)
-          stock[:8] = b"ANDROID!"
-          struct.pack_into("<II", stock, 8, 65536, 0)
-          struct.pack_into("<II", stock, 20, 1584, 0)
-          struct.pack_into("<I", stock, 40, 4)
-          kernel = memoryview(stock)[pm.PAGE:pm.PAGE + 65536]
-          struct.pack_into("<I", kernel, 4, 0x14000000)
-          struct.pack_into("<Q", kernel, 16, 65536)
-          kernel[56:60] = b"ARMd"
-          Path("build/test-stock.img").write_bytes(stock)
-          Path("build/test-entries.conf").write_text(
-              f"test|TEST|uefi|A855F7|{Path('build/test-embedded.uefi').resolve()}\n"
-          )
-          PY
-          build/bin-host/piano-multiboot-repack install --device build/test-stock.img --payload-dir build/profile-lite/payload --entries-file build/test-entries.conf --output build/test-c.img >/dev/null
-          python3 tools/piano_multiboot_offline.py install -i build/test-stock.img -o build/test-python.img --payload-dir build/profile-lite/payload --entry "TEST|uefi|A855F7|$GITHUB_WORKSPACE/build/test-embedded.uefi" >/dev/null
-          cmp build/test-c.img build/test-python.img
-          python3 tests/test_windows_autoboot.py build/bin-host/piano-multiboot-repack \
-            build/test-stock.img build/profile-lite/payload build/test-embedded.uefi
-          python3 - << 'PY'
-          from pathlib import Path
-          import sys
-          sys.path.insert(0, "tools")
-          import piano_multiboot_offline as pm
-          expected = Path("build/profile-lite/payload/pogo_fw.lz4").read_bytes()
-          old = pm.parse_uefi_pkg(Path("build/test-embedded.uefi").read_bytes())
-          entry = Path("build/test-embedded.uefi").read_bytes()
-          old_fw = entry[old.pogo_rel:old.pogo_rel + old.pogo_bytes]
-          for name in ("build/test-c.img", "build/test-python.img"):
-              image = Path(name).read_bytes()
-              _, meta, _, _ = pm.restore_multiv2_boot(image)
-              actual = image[pm.PAGE + meta.pogo_fw_off:pm.PAGE + meta.pogo_fw_off + meta.pogo_fw_bytes]
-              assert actual == expected and actual != old_fw
-          print("Global Pogo override and C/Python BOOT parity passed.")
-          PY
-          cp build/profile-lite/payload/bootshim.bin build/custom-shim.bin
-          python3 - << 'PY'
-          from pathlib import Path
-          import struct
-          p = Path("build/custom-shim.bin")
-          b = bytearray(p.read_bytes())
-          base = struct.unpack_from("<Q", b, 8)[0]
-          b[:] = bytes(b).replace(struct.pack("<Q", base), struct.pack("<Q", 0xA7300000))
-          p.write_bytes(b)
-          PY
-          build/bin-host/piano-multiboot-repack import-uefi --file build/test-raw.fd --payload-dir build/profile-lite/payload --bootshim build/custom-shim.bin --output build/test-custom-shim.uefi >/dev/null
-          python3 tools/piano_multiboot_offline.py pack-uefi -f build/test-raw.fd --payload-dir build/profile-lite/payload --bootshim build/custom-shim.bin -o build/test-custom-shim-python.uefi >/dev/null
-          cmp build/test-custom-shim.uefi build/test-custom-shim-python.uefi
-          python3 - << 'PY'
-          from pathlib import Path
-          import struct
-
-          # Layout fixture for the 192-byte Quad UniXNU shim. No executable firmware is needed.
-          shim = bytearray(192)
-          struct.pack_into("<IIQQQ", shim, 0, 0x10000601, 0x1400000F, 0, 0x301000, 0xA)
-          shim[56:60] = b"ARMd"
-          struct.pack_into("<I", shim, 0x50, 0xD2A00606)
-          Path("build/test-unixnu-shim.bin").write_bytes(shim)
-          with Path("build/test-raw.fd").open("rb") as src:
-              Path("build/test-short.fd").write_bytes(src.read(2 * 1024 * 1024))
-          PY
-          build/bin-host/piano-multiboot-repack import-uefi --file build/test-raw.fd --bootshim build/test-unixnu-shim.bin --output build/test-unixnu-c.uefi >/dev/null
-          python3 tools/piano_multiboot_offline.py pack-uefi -f build/test-raw.fd --bootshim build/test-unixnu-shim.bin -o build/test-unixnu-python.uefi >/dev/null
-          cmp build/test-unixnu-c.uefi build/test-unixnu-python.uefi
-          python3 - << 'PY'
-          import sys
-          from pathlib import Path
-          sys.path.insert(0, "tools")
-          import piano_multiboot_offline as pm
-
-          assert pm.parse_uefi_pkg(Path("build/test-unixnu-c.uefi").read_bytes()).entry_flags & pm.EF_ZERO_X0
-          PY
-          for shim in build/test-unixnu-shim.bin build/profile-lite/payload/bootshim.bin; do
-            if build/bin-host/piano-multiboot-repack import-uefi --file build/test-short.fd --bootshim "$shim" --output build/test-short-c.uefi ||
-               python3 tools/piano_multiboot_offline.py pack-uefi -f build/test-short.fd --bootshim "$shim" -o build/test-short-python.uefi; then
-              echo "Accepted an FD with a mismatched BootShim copy size." >&2
-              exit 1
-            fi
-          done
-          cp -a build/profile-lite/payload build/tampered-payload
-          printf x >> build/tampered-payload/pogo_fw.lz4
-          if build/bin-host/piano-multiboot-repack import-uefi --file build/test-raw.fd --payload-dir build/tampered-payload --output build/rejected.uefi; then
-            echo "C repack accepted Pogo firmware with a mismatched SHA-256." >&2
-            exit 1
-          fi
-          if python3 tools/piano_multiboot_offline.py pack-uefi --file build/test-raw.fd --payload-dir build/tampered-payload --output build/rejected-python.uefi; then
-            echo "Python repack accepted Pogo firmware with a mismatched SHA-256." >&2
-            exit 1
-          fi
-          cp -a build/profile-lite/payload build/tampered-shim
-          printf x >> build/tampered-shim/bootshim.bin
-          if build/bin-host/piano-multiboot-repack import-uefi --file build/test-raw.fd --payload-dir build/tampered-shim --output build/rejected-shim.uefi; then
-            echo "C repack accepted a BootShim with a mismatched SHA-256." >&2
-            exit 1
-          fi
-          if python3 tools/piano_multiboot_offline.py pack-uefi --file build/test-raw.fd --payload-dir build/tampered-shim --output build/rejected-shim-python.uefi; then
-            echo "Python repack accepted a BootShim with a mismatched SHA-256." >&2
-            exit 1
-          fi
-
       - name: Upload CI build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -382,9 +162,9 @@ jobs:
               section,
               "",
               "### 发布产物说明",
-              f"- **`Piano-MultiBoot-Lite-v{ver}.zip`**：Magisk / KernelSU / SukiSU 引导助手模块（含源码构建的 Selector、BootShim、静态 ARM64 工具及从固定 SunUEFI 提交校验转换的 WN8030 原厂 MCU 固件，不含第三方 OS 载荷；安装后可在 WebUI 自由导入 `.uefi` / AuxiliaryOS `.img` / SunUEFI / UniXNU / 裸 `.fd`）。",
-              f"- **`piano-multiboot-offline-pc-v{ver}.zip`**：PC 端纯 Python 离线管理工具包（含 `piano_multiboot_offline.py`、`selector.bin`、`bootshim.bin`、`pogo_fw.lz4`、`policy.json` 与 Linux x86_64 C CLI，仅文件输入/输出，零设备读写）。",
-              f"- **`piano-multiboot-cli-arm64-v{ver}.tar.gz`**：Android ARM64 静态二进制（`piano-multiboot-repack` / `piano-multiboot-request`）与 `selector.bin`。",
+              f"- **`Piano-MultiBoot-Lite-v{ver}.zip`**：Magisk / KernelSU / SukiSU 引导助手模块（含源码构建的 Selector、静态 ARM64 工具及从固定 SunUEFI 提交校验转换的 WN8030 原厂 MCU 固件，不含第三方 OS 载荷；安装后在 WebUI 导入 `.uefi` / SunUEFI 官方 boot.img / AuxiliaryOS `.img` / 自带 BootShim 的 UEFI 镜像）。",
+              f"- **`piano-multiboot-offline-pc-v{ver}.zip`**：PC 端纯 Python 离线管理工具包（含 `piano_multiboot_offline.py`、`selector.bin`、`pogo_fw.lz4`、`policy.json` 与 Linux x86_64 C CLI，仅文件输入/输出，零设备读写）。",
+              f"- **`piano-multiboot-cli-arm64-v{ver}.tar.gz`**：Android ARM64 静态二进制（`piano-multiboot-repack` / `piano-multiboot-request`）、`selector.bin`、`pogo_fw.lz4` 与 `policy.json`。",
               "",
               "### SHA-256 校验和",
               "```text",

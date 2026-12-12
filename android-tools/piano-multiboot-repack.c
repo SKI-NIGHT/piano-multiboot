@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Unified Entry-Table MultiBoot v2 (PIANO-MULTIv2 + PIANO-UEFIv1) BOOT repacker,
  * unified UEFI/AuxOS auto-detecting importer, running-kernel verifier,
- * lossless migrator (PIANO-MULTIv1 / PIANO-DUALv1 / SUNUEFI-SPLITv1),
+ * lossless migrator (PIANO-MULTIv2 / SUNUEFI-SPLITv1),
  * status inspector & byte-exact stock restorer. */
 #define _GNU_SOURCE
 #include "../selector/BootRequest.h"
@@ -31,17 +31,12 @@
 #define MAX_SELECTOR            (128u * 1024u)
 #define AVB_RESERVE_BYTES       69632u
 
-/* Legacy format constants for seamless lossless migration */
-#define LEGACY_MULTIV1_META_SZ  256u
-#define LEGACY_DUAL_META_SIZE   176u
-#define LEGACY_DUAL_CAT_HEADER  256u
+/* Official SunUEFI combined-boot restore catalog */
 #define LEGACY_SUN_CAT_HEADER   320u
 
 static const unsigned char multiv2_magic[16]  = "PIANO-MULTIv2\0\0";
-static const unsigned char multiv1_magic[16]  = "PIANO-MULTIv1\0\0";
 static const unsigned char catalog_magic[16]  = "PIANO-RSTRv1\0\0\0";
 static const unsigned char request_magic[16]  = "PIANO-NEXTv1\0\0\0";
-static const unsigned char legacy_dual[16]    = "PIANO-DUALv1\0\0\0";
 static const unsigned char sun_split[16]      = "SUNUEFI-SPLITv1";
 static const unsigned char sun_rstr_magic[16] = "SUNUEFI-RSTRv1\0";
 
@@ -381,7 +376,7 @@ static int decode_branch_selector(const unsigned char *boot, uint32_t *kbytes_ou
 }
 
 /* ============================================================================
- * Metadata Detectors: Native PIANO-MULTIv2 + Legacy v1 / DUALv1 / SUNUEFI
+ * Metadata Detectors: Native PIANO-MULTIv2 + official SUNUEFI-SPLITv1
  * ============================================================================ */
 static int find_multiv2_meta(const unsigned char *boot, uint64_t *sel_off_out, const PIANO_MULTI_META **meta_out) {
   uint32_t kbytes = 0; uint64_t sel = 0;
@@ -400,36 +395,16 @@ static int find_multiv2_meta(const unsigned char *boot, uint64_t *sel_off_out, c
   return 0;
 }
 
-static int find_legacy_multiv1_meta(const unsigned char *boot, uint64_t *sel_off_out, const unsigned char **meta_out) {
+/* Any other PIANO-* / SUNUEFI-* wrapper at the selector branch target (e.g. retired
+ * early-transition formats) is unsupported: refuse to treat it as stock BOOT. */
+static int has_foreign_wrapper(const unsigned char *boot) {
   uint32_t kbytes = 0; uint64_t sel = 0;
   if (!decode_branch_selector(boot, &kbytes, &sel)) return 0;
   const unsigned char *k = boot + PAGE;
-  uint64_t scan_len = (kbytes - sel) < 8192u ? (kbytes - sel) : 8192u;
-  for (uint64_t i = 0; i + LEGACY_MULTIV1_META_SZ <= scan_len; i += 4) {
+  uint64_t scan_len = (kbytes - sel) < 131072u ? (kbytes - sel) : 131072u;
+  for (uint64_t i = 0; i + 16 <= scan_len; i += 4) {
     const unsigned char *p = k + sel + i;
-    if (!memcmp(p, multiv1_magic, 16) && le32(p + 16) == 1u && le32(p + 20) == LEGACY_MULTIV1_META_SZ &&
-        le64(p + 24) == sel && le64(p + 56) <= kbytes) {
-      *sel_off_out = sel;
-      *meta_out = p;
-      return 1;
-    }
-  }
-  return 0;
-}
-
-static int find_legacy_dual_meta(const unsigned char *boot, uint64_t *sel_off_out, const unsigned char **meta_out) {
-  uint32_t kbytes = 0; uint64_t sel = 0;
-  if (!decode_branch_selector(boot, &kbytes, &sel)) return 0;
-  const unsigned char *k = boot + PAGE;
-  uint64_t scan_len = (kbytes - sel) < 8192u ? (kbytes - sel) : 8192u;
-  for (uint64_t i = 0; i + LEGACY_DUAL_META_SIZE <= scan_len; i += 4) {
-    const unsigned char *p = k + sel + i;
-    if (!memcmp(p, legacy_dual, 16) && le32(p + 16) == 1u && le32(p + 20) == LEGACY_DUAL_META_SIZE &&
-        le64(p + 24) == sel && le64(p + 136) <= kbytes) {
-      *sel_off_out = sel;
-      *meta_out = p;
-      return 1;
-    }
+    if ((p[0] == 'P' && !memcmp(p, "PIANO-", 6)) || (p[0] == 'S' && !memcmp(p, "SUNUEFI-", 8))) return 1;
   }
   return 0;
 }
@@ -486,45 +461,6 @@ static struct blob restore_from_rstr_catalog(const unsigned char *wrapped, const
   if (memcmp(h, c + 96, 32)) { free(out); return none; }
   struct blob res = { .data = out, .size = BOOT_BYTES };
   return res;
-}
-
-static struct blob try_restore_legacy_multiv1(const unsigned char *wrapped) {
-  struct blob none = { NULL, 0 };
-  uint64_t sel_off = 0; const unsigned char *m = NULL;
-  if (!find_legacy_multiv1_meta(wrapped, &sel_off, &m)) return none;
-  uint32_t kbytes = le32(wrapped + 8);
-  const unsigned char *k = wrapped + PAGE;
-  uint32_t pmask = le32(m + 48);
-  uint64_t end = 0;
-  if (pmask & 2u) {
-    uint64_t a = le64(m + 64) + le64(m + 72) + le64(m + 80);
-    uint64_t b = le64(m + 88) + le64(m + 96);
-    if (a > end) end = a;
-    if (b > end) end = b;
-  }
-  if (pmask & 4u) { uint64_t e = le64(m + 104) + le64(m + 112); if (e > end) end = e; }
-  if (pmask & 8u) { uint64_t e = le64(m + 120) + le64(m + 128); if (e > end) end = e; }
-  if (le64(m + 192) && le64(m + 200)) { uint64_t e = le64(m + 192) + le64(m + 200); if (e > end) end = e; }
-  uint64_t cat_off = align_to(align_to(end, PAGE), 16u);
-  if (cat_off + CATALOG_HEADER + PAGE + 64u > kbytes) return none;
-  const unsigned char *c = k + cat_off;
-  if (memcmp(c, catalog_magic, 16) || le32(c + 16) != 2u || le32(c + 20) != CATALOG_HEADER) return none;
-  return restore_from_rstr_catalog(wrapped, c, cat_off, kbytes, CATALOG_HEADER);
-}
-
-static struct blob try_restore_legacy_dual(const unsigned char *wrapped) {
-  struct blob none = { NULL, 0 };
-  uint64_t sel_off = 0; const unsigned char *m = NULL;
-  if (!find_legacy_dual_meta(wrapped, &sel_off, &m)) return none;
-  uint32_t kbytes = le32(wrapped + 8);
-  const unsigned char *k = wrapped + PAGE;
-  uint64_t win_off = le64(m + 48), win_bytes = le64(m + 56);
-  if (win_off < sel_off || win_off + win_bytes > kbytes) return none;
-  uint64_t cat_off = align_to(win_off + win_bytes, 16u);
-  if (cat_off + LEGACY_DUAL_CAT_HEADER + PAGE + 64u > kbytes) return none;
-  const unsigned char *c = k + cat_off;
-  if (memcmp(c, catalog_magic, 16) || le32(c + 16) != 1u || le32(c + 20) != LEGACY_DUAL_CAT_HEADER) return none;
-  return restore_from_rstr_catalog(wrapped, c, cat_off, kbytes, LEGACY_DUAL_CAT_HEADER);
 }
 
 static struct blob try_restore_sunuefi_rstr(const unsigned char *wrapped) {
@@ -901,7 +837,6 @@ static struct payload_bundle_v2 load_payloads_v2(const char *dir,
 
   static const struct { const char *file, *bytes_key, *sha_key; size_t max_bytes; } assets[] = {
     { "pogo_fw.lz4", "pogo_fw_bytes", "pogo_fw_sha256", 128u * 1024u },
-    { "bootshim.bin", "bootshim_bytes", "bootshim_sha256", PAGE },
   };
   for (size_t i = 0; i < sizeof(assets) / sizeof(assets[0]); ++i) {
     char expect_hex[65] = {0};
@@ -924,21 +859,8 @@ static struct payload_bundle_v2 load_payloads_v2(const char *dir,
     free(asset.data);
   }
 
-  struct entry_spec auto_specs[PIANO_MAX_ENTRIES - 1];
-  if (!use_explicit_specs) {
-    spec_count = 0;
-    static const char *const defaults[3] = { "linux.uefi", "macos.uefi", "windows.uefi" };
-    for (int i = 0; i < 3; ++i) {
-      char p[512];
-      snprintf(p, sizeof(p), "%s/%s", dir, defaults[i]);
-      if (file_exists(p)) {
-        memset(&auto_specs[spec_count], 0, sizeof(auto_specs[0]));
-        snprintf(auto_specs[spec_count].path, sizeof(auto_specs[0].path), "%s", p);
-        ++spec_count;
-      }
-    }
-    specs = auto_specs;
-  }
+  /* Without --entry / --entries-file only the stock Android entry is installed. */
+  if (!use_explicit_specs) spec_count = 0;
 
   require(spec_count <= PIANO_MAX_ENTRIES - 1, "at most 5 secondary entries supported");
   for (uint32_t i = 0; i < spec_count; ++i) {
@@ -1250,22 +1172,18 @@ int main(int argc, char **argv) {
   if (argc < 2 || !strcmp(argv[1], "--help")) {
     puts("piano-multiboot-repack status|install|restore|inspect-uefi|import-uefi|windows-direct|windows-direct-info [options]\n"
          "  --device PATH           96 MiB BOOT block device or file\n"
-         "  --payload-dir DIR       directory with policy.json, selector.bin, bootshim.bin, and .uefi files\n"
+         "  --payload-dir DIR       directory with policy.json, selector.bin and pogo_fw.lz4\n"
          "  --entries-file CONF     entries.conf listing secondary OS entries (KEY|NAME|ICON|ACCENT|PATH)\n"
          "  export-entries --device BOOT --output DIR  export entries into an existing empty directory\n"
          "  --entry-id N            AuxiliaryOS entry number for windows-direct[-info]\n"
          "  --entry-output PATH     also save the modified AuxiliaryOS .uefi\n"
          "  --entry SPEC            add secondary entry (PATH or NAME|ICON|ACCENT|PATH; repeatable up to 5)\n"
          "  --file PATH             input file for inspect-uefi / import-uefi\n"
-         "  --kind-hint STR         optional hint: linux|macos|windows|uefi\n"
          "  --name STR              override entry display name (<=15 ASCII chars)\n"
          "  --icon STR              override icon: android|linux|macos|windows|uefi\n"
          "  --accent HEX6           override accent color (e.g. 38BDF8)\n"
          "  --direct-windows 0|1    enable or disable AuxiliaryOS direct boot\n"
          "  --windows-menu-seconds N  show AuxiliaryOS menu for 0..60 seconds before direct boot\n"
-         "  --base-uefi PATH        base SunUEFI .uefi for partial app.bin / fd.bin upgrades\n"
-         "  --bootshim PATH         432 B BootShim for standalone raw UEFI .fd imports\n"
-         "  --pogo-from PATH        extract WN8030 LZ4 keyboard firmware from existing .uefi\n"
          "  --target menu|entry:0..5|<name>   set initial boot target\n"
          "  --hidden-mask MASK      set initial hidden bitmask\n"
          "  --output FILE | --execute\n"
@@ -1277,8 +1195,7 @@ int main(int argc, char **argv) {
   const char *device = NULL, *payload_dir = NULL, *output = NULL, *target_arg = NULL;
   const char *entries_file = NULL, *expect_banner = NULL, *entry_output = NULL;
   uint32_t entry_id = 0;
-  const char *in_file = NULL, *kind_hint = NULL, *opt_name = NULL, *opt_icon = NULL, *opt_accent = NULL;
-  const char *base_uefi = NULL, *bootshim_path = NULL, *pogo_from = NULL;
+  const char *in_file = NULL, *opt_name = NULL, *opt_icon = NULL, *opt_accent = NULL;
   int execute = 0, require_running = 0, direct_windows = -1, windows_menu_seconds = -2;
   int have_hidden = 0; uint32_t opt_hidden_mask = 0;
   struct entry_spec cli_specs[PIANO_MAX_ENTRIES - 1];
@@ -1298,14 +1215,10 @@ int main(int argc, char **argv) {
       require(cli_spec_count < PIANO_MAX_ENTRIES - 1, "at most 5 --entry arguments allowed");
       parse_entry_spec_str(argv[++i], &cli_specs[cli_spec_count++]);
     }
-    else if ((!strcmp(argv[i], "--file") || !strcmp(argv[i], "--aux-img")) && i + 1 < argc) in_file = argv[++i];
-    else if (!strcmp(argv[i], "--kind-hint") && i + 1 < argc) kind_hint = argv[++i];
+    else if (!strcmp(argv[i], "--file") && i + 1 < argc) in_file = argv[++i];
     else if (!strcmp(argv[i], "--name") && i + 1 < argc) opt_name = argv[++i];
     else if (!strcmp(argv[i], "--icon") && i + 1 < argc) opt_icon = argv[++i];
     else if (!strcmp(argv[i], "--accent") && i + 1 < argc) opt_accent = argv[++i];
-    else if ((!strcmp(argv[i], "--base-uefi") || !strcmp(argv[i], "--base-linux")) && i + 1 < argc) base_uefi = argv[++i];
-    else if (!strcmp(argv[i], "--bootshim") && i + 1 < argc) bootshim_path = argv[++i];
-    else if (!strcmp(argv[i], "--pogo-from") && i + 1 < argc) pogo_from = argv[++i];
     else if (!strcmp(argv[i], "--output") && i + 1 < argc) output = argv[++i];
     else if (!strcmp(argv[i], "--target") && i + 1 < argc) target_arg = argv[++i];
     else if (!strcmp(argv[i], "--hidden-mask") && i + 1 < argc) {
@@ -1336,23 +1249,21 @@ int main(int argc, char **argv) {
   if (!strcmp(action, "inspect-uefi")) {
     require(in_file != NULL, "--file is required");
     struct blob raw = read_file_exact(in_file, 128u * 1024u * 1024u);
-    struct uefi_inspect_result r = inspect_uefi_buffer(raw.data, raw.size, kind_hint);
+    struct uefi_inspect_result r = inspect_uefi_buffer(raw.data, raw.size);
     uint8_t sha[32];
     piano_sha256(raw.data, raw.size, sha);
-    char sha_hex[65], model_esc[192], err_esc[320];
+    char sha_hex[65], model_esc[192], err_esc[700];
     hex_encode(sha, 32, sha_hex);
     json_escape(r.dtb_model, model_esc, sizeof(model_esc));
     json_escape(r.error, err_esc, sizeof(err_esc));
     printf("{\"valid\":%s,\"source_format\":\"%s\",\"kind\":\"%s\","
            "\"suggested_name\":\"%s\",\"suggested_icon\":\"%s\",\"suggested_accent\":\"#%06x\","
-           "\"needs_base_sunuefi\":%s,\"needs_bootshim\":%s,"
            "\"has_fvh\":%s,\"has_fdt\":%s,\"has_autoboot\":%s,\"windows_menu_seconds\":%d,"
            "\"current_autoboot_script\":%s,\"dtb_matches_piano\":%s,"
            "\"dtb_model\":\"%s\",\"file_bytes\":%zu,\"payload_bytes\":%" PRIu64
            ",\"pogo_bytes\":%" PRIu64 ",\"sha256\":\"%s\",\"error\":\"%s\"}\n",
            r.valid ? "true" : "false", r.source_format, up_kind_name(r.detected_kind),
            r.suggested_name, up_icon_name(r.suggested_icon), r.suggested_accent & 0xFFFFFFu,
-           r.needs_base_sunuefi ? "true" : "false", r.needs_bootshim ? "true" : "false",
            r.has_fvh ? "true" : "false", r.has_fdt ? "true" : "false",
            r.has_autoboot ? "true" : "false", r.windows_menu_seconds,
            r.current_autoboot_script ? "true" : "false", r.dtb_matches_piano ? "true" : "false",
@@ -1370,34 +1281,15 @@ int main(int argc, char **argv) {
     }
     op_progress(12, "读取源文件并识别 UEFI / 镜像格式...");
     struct blob raw = read_file_exact(in_file, 128u * 1024u * 1024u);
-    struct blob base = {0, 0}, shim = {0, 0}, pogo_src = {0, 0};
-    if (base_uefi && base_uefi[0] && file_exists(base_uefi)) {
-      base = read_file_exact(base_uefi, 48u * 1024u * 1024u);
-    }
-    if (bootshim_path && bootshim_path[0] && file_exists(bootshim_path)) {
-      shim = read_file_exact(bootshim_path, PAGE);
-    } else if (payload_dir) {
-      char sp[512];
-      snprintf(sp, sizeof(sp), "%s/bootshim.bin", payload_dir);
-      if (file_exists(sp)) shim = read_file_exact(sp, PAGE);
-    }
-    const uint8_t *pogo_ptr = NULL; size_t pogo_len = 0;
-    if (pogo_from && pogo_from[0] && file_exists(pogo_from)) {
-      pogo_src = read_file_exact(pogo_from, 48u * 1024u * 1024u);
-      up_extract_pogo_from_blob(pogo_src.data, pogo_src.size, &pogo_ptr, &pogo_len);
-    }
 
     uint8_t *out_buf = NULL; size_t out_len = 0;
     struct uefi_inspect_result info;
     uint32_t acc = parse_accent_hex(opt_accent);
     op_progress(24, "转换为统一 PIANO-UEFIv1 容器并计算 SHA-256...");
-    int rc = build_uefi_from_file(raw.data, raw.size, kind_hint,
+    int rc = build_uefi_from_file(raw.data, raw.size,
                                   opt_name, opt_icon, acc, windows_menu_seconds,
-                                  base.data, base.size,
-                                  shim.data, shim.size,
-                                  pogo_ptr, pogo_len,
                                   &out_buf, &out_len, &info);
-    free(raw.data); free(base.data); free(shim.data); free(pogo_src.data);
+    free(raw.data);
     if (rc != 0) {
       op_progress(-1, "UEFI 转换失败: %s", info.error[0] ? info.error : "conversion failed");
       fprintf(stderr, "piano-multiboot-repack: UEFI import rejected: %s\n",
@@ -1413,11 +1305,11 @@ int main(int argc, char **argv) {
     hex_encode(sha, 32, sha_hex);
     printf("{\"operation\":\"import-uefi\",\"valid\":true,\"source_format\":\"%s\","
            "\"kind\":\"%s\",\"name\":\"%s\",\"icon\":\"%s\",\"accent\":\"#%06x\","
-           "\"auto_prepended_bootshim\":%s,\"has_autoboot\":%s,\"windows_menu_seconds\":%d,"
+           "\"has_autoboot\":%s,\"windows_menu_seconds\":%d,"
            "\"bytes\":%zu,\"pogo_bytes\":%" PRIu64 ",\"sha256\":\"%s\"}\n",
            info.source_format, up_kind_name(info.detected_kind),
            info.suggested_name, up_icon_name(info.suggested_icon), info.suggested_accent & 0xFFFFFFu,
-           info.needs_bootshim ? "true" : "false", info.has_autoboot ? "true" : "false",
+           info.has_autoboot ? "true" : "false",
            info.windows_menu_seconds, out_len, info.pogo_bytes, sha_hex);
     free(out_buf);
     return 0;
@@ -1434,7 +1326,7 @@ int main(int argc, char **argv) {
     require(entry_id && entry_id < mi.meta.EntryCount, "invalid AuxiliaryOS entry number");
     const PIANO_BOOT_ENTRY *e = &mi.meta.Entries[entry_id];
     struct blob entry = copy_boot_blob(cur.data, e->PayloadOff, e->PayloadBytes);
-    struct uefi_inspect_result r = inspect_uefi_buffer(entry.data, entry.size, NULL);
+    struct uefi_inspect_result r = inspect_uefi_buffer(entry.data, entry.size);
     require(r.valid && r.detected_kind == PIANO_ENTRY_KIND_AUXOS, "entry is not AuxiliaryOS");
     char sha[65];
     hex_encode(mi.entry_sha[entry_id], 32, sha);
@@ -1508,7 +1400,7 @@ int main(int argc, char **argv) {
   if (!strcmp(action, "status")) {
     struct blob img = read_file_exact(device, BOOT_BYTES);
     require(img.size == BOOT_BYTES, "BOOT image must be 96 MiB");
-    uint64_t sel_off = 0; const PIANO_MULTI_META *m2 = NULL; const unsigned char *m1 = NULL;
+    uint64_t sel_off = 0; const PIANO_MULTI_META *m2 = NULL;
     char boot_rel[128] = {0}, run_rel[128] = {0};
     char boot_rel_esc[256] = {0}, run_rel_esc[256] = {0};
 
@@ -1581,15 +1473,9 @@ int main(int argc, char **argv) {
              mi.meta.ContainerBytes, mi.boot_used_bytes, free_bytes, BOOT_BYTES, stock_hex);
       print_entries_json(&mi.meta, hidden_mask, mi.entry_sha);
       printf("}\n");
-    } else if (find_legacy_multiv1_meta(img.data, &sel_off, &m1) ||
-               find_legacy_dual_meta(img.data, &sel_off, &m1) ||
-               has_legacy_sunuefi(img.data)) {
-      const char *fmt = find_legacy_multiv1_meta(img.data, &sel_off, &m1) ? "PIANO-MULTIv1"
-                      : find_legacy_dual_meta(img.data, &sel_off, &m1)    ? "PIANO-DUALv1"
-                                                                          : "SUNUEFI-SPLITv1";
-      struct blob extracted = !strcmp(fmt, "PIANO-MULTIv1") ? try_restore_legacy_multiv1(img.data)
-                            : !strcmp(fmt, "PIANO-DUALv1")  ? try_restore_legacy_dual(img.data)
-                                                            : try_restore_sunuefi_rstr(img.data);
+    } else if (has_legacy_sunuefi(img.data)) {
+      const char *fmt = "SUNUEFI-SPLITv1";
+      struct blob extracted = try_restore_sunuefi_rstr(img.data);
       if (extracted.data) {
         struct stock_info si = parse_stock_boot(extracted.data, extracted.size);
         int kmatch = verify_boot_matches_running_kernel(extracted.data, si.kernel_bytes, expect_banner,
@@ -1606,7 +1492,7 @@ int main(int argc, char **argv) {
                "\"kernel_matches_running\":%s,\"needs_ota_update\":false,"
                "\"boot_kernel_release\":\"%s\",\"running_kernel_release\":\"%s\","
                "\"stock_sha256\":\"%s\",\"lossless_restore_ok\":true,"
-               "\"message\":\"legacy %s detected; stock Android BOOT verified for lossless migration to PIANO-MULTIv2\"}\n",
+               "\"message\":\"%s detected; stock Android BOOT verified for lossless migration to PIANO-MULTIv2\"}\n",
                fmt, kmatch ? "true" : "false", boot_rel_esc, run_rel_esc, stock_hex, fmt);
       } else {
         printf("{\"wrapped\":false,\"foreign_wrapper\":true,\"foreign_restorable\":false,"
@@ -1614,6 +1500,11 @@ int main(int argc, char **argv) {
                "\"needs_ota_update\":false,\"lossless_restore_ok\":false,"
                "\"message\":\"foreign wrapper detected without valid lossless restore catalog\"}\n", fmt);
       }
+    } else if (has_foreign_wrapper(img.data)) {
+      printf("{\"wrapped\":false,\"foreign_wrapper\":true,\"foreign_restorable\":false,"
+             "\"legacy_format\":\"unsupported\",\"same_core\":false,\"kernel_matches_running\":false,"
+             "\"needs_ota_update\":false,\"lossless_restore_ok\":false,"
+             "\"message\":\"unsupported legacy multiboot wrapper; flash the matching stock BOOT first\"}\n");
     } else {
       struct stock_info s = parse_stock_boot(img.data, img.size);
       int kmatch = verify_boot_matches_running_kernel(img.data, s.kernel_bytes, expect_banner,
@@ -1648,7 +1539,7 @@ int main(int argc, char **argv) {
     unsigned char saved_req[2 * PAGE];
     PIANO_MULTI_META previous;
     int has_saved_req = 0;
-    uint64_t sel_off = 0; const PIANO_MULTI_META *m2 = NULL; const unsigned char *m1 = NULL;
+    uint64_t sel_off = 0; const PIANO_MULTI_META *m2 = NULL;
     const char *migrated_from = "stock";
     struct payload_bundle_v2 pb = {0};
     char previous_entry_sha[65] = {0};
@@ -1670,8 +1561,8 @@ int main(int argc, char **argv) {
         hex_encode(mi.entry_sha[entry_id], 32, previous_entry_sha);
         struct blob replacement = {0};
         struct uefi_inspect_result r;
-        int rc = build_uefi_from_file(le->data.data, le->data.size, NULL, NULL, NULL, 0,
-                                      windows_menu_seconds, NULL, 0, NULL, 0, NULL, 0,
+        int rc = build_uefi_from_file(le->data.data, le->data.size, NULL, NULL, 0,
+                                      windows_menu_seconds,
                                       &replacement.data, &replacement.size, &r);
         require(rc == 0, r.error[0] ? r.error : "cannot edit AuxiliaryOS initrd");
         free(le->data.data);
@@ -1683,25 +1574,14 @@ int main(int argc, char **argv) {
       }
       migrated_from = "PIANO-MULTIv2";
       free(cur.data);
-    } else if (find_legacy_multiv1_meta(cur.data, &sel_off, &m1)) {
-      op_progress(50, "检测到旧版 PIANO-MULTIv1，正在无损提取原厂 BOOT...");
-      stock = try_restore_legacy_multiv1(cur.data);
-      free(cur.data);
-      require(stock.data != NULL, "legacy PIANO-MULTIv1 restore catalog verification failed");
-      migrated_from = "PIANO-MULTIv1";
-    } else if (find_legacy_dual_meta(cur.data, &sel_off, &m1)) {
-      op_progress(50, "检测到旧版 PIANO-DUALv1，正在无损提取原厂 BOOT...");
-      stock = try_restore_legacy_dual(cur.data);
-      free(cur.data);
-      require(stock.data != NULL, "legacy PIANO-DUALv1 restore catalog verification failed");
-      migrated_from = "PIANO-DUALv1";
     } else if (has_legacy_sunuefi(cur.data)) {
-      op_progress(50, "检测到旧版 SUNUEFI-SPLITv1，正在无损提取原厂 BOOT...");
+      op_progress(50, "检测到官方 SUNUEFI-SPLITv1，正在无损提取原厂 BOOT...");
       stock = try_restore_sunuefi_rstr(cur.data);
       free(cur.data);
-      require(stock.data != NULL, "legacy SUNUEFI-SPLITv1 lacks valid SUNUEFI-RSTRv1 catalog; restore stock boot first");
+      require(stock.data != NULL, "SUNUEFI-SPLITv1 lacks valid SUNUEFI-RSTRv1 catalog; flash the matching stock boot first");
       migrated_from = "SUNUEFI-SPLITv1";
     } else {
+      require(!has_foreign_wrapper(cur.data), "unsupported legacy multiboot wrapper; flash the matching stock BOOT first");
       op_progress(50, "检测到原厂未修改 Android BOOT");
       stock = cur;
     }
@@ -1773,29 +1653,23 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-  /* 5. restore (supports PIANO-MULTIv2, PIANO-MULTIv1, PIANO-DUALv1, AND SUNUEFI-SPLITv1!) */
+  /* 5. restore (supports PIANO-MULTIv2 and official SUNUEFI-SPLITv1) */
   if (!strcmp(action, "restore")) {
     require(execute || output != NULL, "pass --execute or --output FILE");
     op_progress(20, "读取 96 MiB BOOT 分区 (%s)...", device);
     struct blob cur = read_file_exact(device, BOOT_BYTES);
     require(cur.size == BOOT_BYTES, "BOOT image must be 96 MiB");
-    uint64_t sel_off = 0; const PIANO_MULTI_META *m2 = NULL; const unsigned char *m1 = NULL;
+    uint64_t sel_off = 0; const PIANO_MULTI_META *m2 = NULL;
     struct blob stock;
     op_progress(45, "从 RSTRv1 还原目录无损重构原厂 Android BOOT...");
     if (find_multiv2_meta(cur.data, &sel_off, &m2)) {
       stock = restore_multiv2_boot(cur.data, NULL);
-    } else if (find_legacy_multiv1_meta(cur.data, &sel_off, &m1)) {
-      stock = try_restore_legacy_multiv1(cur.data);
-      require(stock.data != NULL, "legacy PIANO-MULTIv1 restore failed");
-    } else if (find_legacy_dual_meta(cur.data, &sel_off, &m1)) {
-      stock = try_restore_legacy_dual(cur.data);
-      require(stock.data != NULL, "legacy PIANO-DUALv1 restore failed");
     } else if (has_legacy_sunuefi(cur.data)) {
       stock = try_restore_sunuefi_rstr(cur.data);
-      require(stock.data != NULL, "legacy SUNUEFI-SPLITv1 restore failed");
+      require(stock.data != NULL, "SUNUEFI-SPLITv1 restore failed");
     } else {
       free(cur.data);
-      fail("BOOT is not wrapped with PIANO-MULTIv2 / PIANO-MULTIv1 / PIANO-DUALv1 / SUNUEFI-SPLITv1");
+      fail("BOOT is not wrapped with PIANO-MULTIv2 / SUNUEFI-SPLITv1");
     }
     free(cur.data);
 

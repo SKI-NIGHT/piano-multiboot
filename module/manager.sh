@@ -127,19 +127,6 @@ json_field_entries_arr() {
   printf '%s' "$1" | sed -n 's/.*"entries":\(\[.*\]\)[,}].*/\1/p' | head -n 1
 }
 
-builtin_line_for_key() {
-  _want_k="$1"
-  [ -f "$payload/default_entries.conf" ] || return 1
-  while IFS='|' read -r _lk _lnm _lic _lac _lp || [ -n "$_lk" ]; do
-    case "$_lk" in ''|'#'*) continue ;; esac
-    if [ "$_lk" = "$_want_k" ]; then
-      printf '%s|%s|%s|%s|%s\n' "$_lk" "$_lnm" "$_lic" "$_lac" "$_lp"
-      return 0
-    fi
-  done < "$payload/default_entries.conf"
-  return 1
-}
-
 emit_config_entries_json() {
   printf '['
   _first=1
@@ -148,20 +135,14 @@ emit_config_entries_json() {
     case "$_k" in ''|'#'*) continue ;; esac
     [ -n "$_p" ] || continue
     _idx=$((_idx + 1))
-    _is_custom=false
     case "$_p" in
-      /*) _full="$_p"; _is_custom=true ;;
+      /*) _full="$_p" ;;
       *)  _full="$payload/$_p" ;;
     esac
-    _has_def=false
-    builtin_line_for_key "$_k" >/dev/null 2>&1 && _has_def=true
-    _lbl="builtin"
-    if [ "$_is_custom" = "true" ]; then
-      if [ -f "$ENTRIES_DIR/$_k.label" ]; then
-        _lbl=$(head -n 1 "$ENTRIES_DIR/$_k.label")
-      else
-        _lbl=$(basename "$_p")
-      fi
+    if [ -f "$ENTRIES_DIR/$_k.label" ]; then
+      _lbl=$(head -n 1 "$ENTRIES_DIR/$_k.label")
+    else
+      _lbl=$(basename "$_p")
     fi
     _sz=$(stat -c %s "$_full" 2>/dev/null || echo 0)
     _kind=uefi_raw
@@ -170,32 +151,10 @@ emit_config_entries_json() {
     fi
     [ "$_first" = 1 ] || printf ','
     _first=0
-    printf '{"id":%d,"key":"%s","name":"%s","icon":"%s","accent":"#%s","is_custom":%s,"has_builtin":%s,"source_label":"%s","bytes":%s,"kind":"%s"}' \
+    printf '{"id":%d,"key":"%s","name":"%s","icon":"%s","accent":"#%s","source_label":"%s","bytes":%s,"kind":"%s"}' \
       "$_idx" "$(json_escape "$_k")" "$(json_escape "$_nm")" "$(json_escape "$_ic")" \
-      "$(printf '%s' "$_ac" | tr 'A-F' 'a-f')" "$_is_custom" "$_has_def" "$(json_escape "$_lbl")" "$_sz" "$_kind"
+      "$(printf '%s' "$_ac" | tr 'A-F' 'a-f')" "$(json_escape "$_lbl")" "$_sz" "$_kind"
   done < "$ENTRIES_CONF"
-  printf ']'
-}
-
-emit_available_builtins_json() {
-  printf '['
-  _first=1
-  if [ -f "$payload/default_entries.conf" ]; then
-    while IFS='|' read -r _k _nm _ic _ac _p || [ -n "$_k" ]; do
-      case "$_k" in ''|'#'*) continue ;; esac
-      [ -n "$_p" ] || continue
-      _full="$payload/$_p"
-      [ -f "$_full" ] || continue
-      _sz=$(stat -c %s "$_full" 2>/dev/null || echo 0)
-      _installed=false
-      grep -q "^${_k}|" "$ENTRIES_CONF" 2>/dev/null && _installed=true
-      [ "$_first" = 1 ] || printf ','
-      _first=0
-      printf '{"key":"%s","name":"%s","icon":"%s","accent":"#%s","file":"%s","bytes":%s,"installed":%s}' \
-        "$(json_escape "$_k")" "$(json_escape "$_nm")" "$(json_escape "$_ic")" \
-        "$(printf '%s' "$_ac" | tr 'A-F' 'a-f')" "$(json_escape "$_p")" "$_sz" "$_installed"
-    done < "$payload/default_entries.conf"
-  fi
   printf ']'
 }
 
@@ -253,6 +212,31 @@ reconcile_entry_cache() (
   printf '%s\n' "$checked"
 )
 
+# Drop entries.conf lines whose payload file no longer exists (e.g. retired
+# v1.x preset paths such as windows.uefi after upgrading to Lite while the active
+# slot is an unwrapped stock BOOT, so they cannot be re-exported from BOOT).
+prune_missing_entry_paths() (
+  tmp="$ENTRIES_CONF.prune.$$"
+  trap 'rm -f "$tmp"' EXIT
+  printf '# Piano MultiBoot v2 entries: KEY|NAME|ICON|ACCENT|PATH\n' > "$tmp"
+  dropped=0
+  while IFS='|' read -r _k _nm _ic _ac _p || [ -n "$_k" ]; do
+    case "$_k" in ''|'#'*) continue ;; esac
+    case "$_p" in
+      /*) _full="$_p" ;;
+      *)  _full="$payload/$_p" ;;
+    esac
+    if [ -n "$_p" ] && [ -f "$_full" ]; then
+      printf '%s|%s|%s|%s|%s\n' "$_k" "$_nm" "$_ic" "$_ac" "$_p" >> "$tmp"
+    else
+      dropped=$((dropped + 1))
+    fi
+  done < "$ENTRIES_CONF"
+  [ "$dropped" -gt 0 ] || exit 1
+  cp -p "$ENTRIES_CONF" "$STATE_DIR/entries.conf.previous" || exit 1
+  mv -f "$tmp" "$ENTRIES_CONF"
+)
+
 inspect_active_entries() {
   cache_read_failed=false
   active=$("$repack" status --device "$bootdev" --payload-dir "$payload" \
@@ -269,7 +253,10 @@ inspect_active_entries() {
       active=$(printf '%s' "$active" | sed 's/"same_entries":true/"same_entries":false/; s/"same_core":true/"same_core":false/')
     fi
   elif [ "$cache_read_failed" = true ]; then
-    return 1
+    # Unwrapped BOOT cannot refill the cache: drop unrecoverable paths and retry.
+    prune_missing_entry_paths 2>/dev/null || return 1
+    active=$("$repack" status --device "$bootdev" --payload-dir "$payload" \
+      --entries-file "$ENTRIES_CONF" 2>/dev/null) || return 1
   fi
   printf '%s\n' "$active"
 }
@@ -301,7 +288,6 @@ piano_fast_status() {
     [ "$free_est" -ge 0 ] || free_est=0
   fi
   cfg_json=$(emit_config_entries_json)
-  builtins_json=$(emit_available_builtins_json)
   fast_ota="none"
   fast_ota_slot=""
   if [ "$wrapped" = "false" ]; then
@@ -313,12 +299,12 @@ piano_fast_status() {
     fast_ota_slot="$slot"
   fi
 
-  printf '{"operation":"fast-status","partial":true,"format":"PIANO-MULTIv2","wrapped":%s,"foreign_wrapper":false,"foreign_restorable":false,"legacy_format":"","entry_count":%s,"max_entries":6,"hidden_mask":%s,"same_core":true,"kernel_matches_running":true,"needs_ota_update":false,"ota_signal":"none","ota_state":"%s","ota_target_slot":"%s","boot_used_bytes":%s,"boot_free_bytes":%s,"boot_max_bytes":100663296,"slot":"%s","other_slot":"%s","can_patch_inactive":false,"target":%s,"target_name":"%s","sequence":%s,"generation":"%s","unlocked":%s,"module_version":"%s","entries":%s,"config_entries":%s,"available_builtins":%s}\n' \
+  printf '{"operation":"fast-status","partial":true,"format":"PIANO-MULTIv2","wrapped":%s,"foreign_wrapper":false,"foreign_restorable":false,"legacy_format":"","entry_count":%s,"max_entries":6,"hidden_mask":%s,"same_core":true,"kernel_matches_running":true,"needs_ota_update":false,"ota_signal":"none","ota_state":"%s","ota_target_slot":"%s","boot_used_bytes":%s,"boot_free_bytes":%s,"boot_max_bytes":100663296,"slot":"%s","other_slot":"%s","can_patch_inactive":false,"target":%s,"target_name":"%s","sequence":%s,"generation":"%s","unlocked":%s,"module_version":"%s","entries":%s,"config_entries":%s}\n' \
     "$wrapped" "${entry_count:-0}" "${hidden_mask:-0}" \
     "$fast_ota" "$fast_ota_slot" \
     "$used_est" "$free_est" "$slot" "$other_slot" \
     "${chosen:-0}" "${tname:-none}" "${seq:-0}" "$gen" "$unlocked" "$mod_ver" \
-    "$entries_arr" "$cfg_json" "$builtins_json"
+    "$entries_arr" "$cfg_json"
 }
 
 piano_quick_status() {
@@ -458,9 +444,8 @@ piano_quick_status() {
   esac
 
   cfg_json=$(emit_config_entries_json)
-  builtins_json=$(emit_available_builtins_json)
 
-  printf '{"operation":"quick-status","format":"PIANO-MULTIv2","wrapped":%s,"foreign_wrapper":%s,"foreign_restorable":%s,"legacy_format":"%s","entry_count":%s,"max_entries":6,"hidden_mask":%s,"same_core":%s,"same_entries":%s,"same_selector":%s,"same_pogo":%s,"kernel_matches_running":%s,"needs_ota_update":%s,"ota_signal":"%s","ota_state":"%s","ota_target_slot":"%s","boot_used_bytes":%s,"boot_free_bytes":%s,"boot_max_bytes":%s,"boot_kernel_release":"%s","running_kernel_release":"%s","slot":"%s","other_slot":"%s","other_present":%s,"other_valid":%s,"other_wrapped":%s,"other_same_core":%s,"other_kernel_release":"%s","other_stock_sha256":"%s","can_patch_inactive":%s,"target":%s,"target_name":"%s","sequence":%s,"generation":"%s","unlocked":%s,"module_version":"%s","entries":%s,"config_entries":%s,"available_builtins":%s}\n' \
+  printf '{"operation":"quick-status","format":"PIANO-MULTIv2","wrapped":%s,"foreign_wrapper":%s,"foreign_restorable":%s,"legacy_format":"%s","entry_count":%s,"max_entries":6,"hidden_mask":%s,"same_core":%s,"same_entries":%s,"same_selector":%s,"same_pogo":%s,"kernel_matches_running":%s,"needs_ota_update":%s,"ota_signal":"%s","ota_state":"%s","ota_target_slot":"%s","boot_used_bytes":%s,"boot_free_bytes":%s,"boot_max_bytes":%s,"boot_kernel_release":"%s","running_kernel_release":"%s","slot":"%s","other_slot":"%s","other_present":%s,"other_valid":%s,"other_wrapped":%s,"other_same_core":%s,"other_kernel_release":"%s","other_stock_sha256":"%s","can_patch_inactive":%s,"target":%s,"target_name":"%s","sequence":%s,"generation":"%s","unlocked":%s,"module_version":"%s","entries":%s,"config_entries":%s}\n' \
     "$wrapped" "$foreign" "$foreign_restorable" "$(json_escape "$legacy_fmt")" \
     "${entry_count:-0}" "${hidden_mask:-0}" \
     "$same_core" "$same_entries" "$same_selector" "$same_pogo" "$kmatch" "$needs_ota" \
@@ -470,7 +455,7 @@ piano_quick_status() {
     "$slot" "$other_slot" "$other_present" "$other_valid" "$other_wrapped" "$other_same_core" \
     "$(json_escape "$other_rel")" "$other_stock_sha" "$can_patch_inactive" \
     "${chosen:-0}" "${tname:-none}" "${seq:-0}" "$gen" "$unlocked" "$mod_ver" \
-    "$entries_arr" "$cfg_json" "$builtins_json"
+    "$entries_arr" "$cfg_json"
 }
 
 piano_browse_dir() {
@@ -605,15 +590,15 @@ boot_is_wrapped() {
 
 emit_staged_result() {
   _op="$1"
-  printf '{"operation":"%s","staged_only":true,"wrapped":false,"config_entries":%s,"available_builtins":%s}\n' \
-    "$(json_escape "$_op")" "$(emit_config_entries_json)" "$(emit_available_builtins_json)"
+  printf '{"operation":"%s","staged_only":true,"wrapped":false,"config_entries":%s}\n' \
+    "$(json_escape "$_op")" "$(emit_config_entries_json)"
 }
 
 emit_boot_op_result() {
   _raw=$(printf '%s' "$1" | tr -d '\r\n')
   _body=$(printf '%s' "$_raw" | sed 's/}$//')
-  printf '%s,"config_entries":%s,"available_builtins":%s}\n' \
-    "$_body" "$(emit_config_entries_json)" "$(emit_available_builtins_json)"
+  printf '%s,"config_entries":%s}\n' \
+    "$_body" "$(emit_config_entries_json)"
 }
 
 do_add_entry() {
@@ -634,26 +619,6 @@ do_add_entry() {
   cp -f "$ENTRIES_CONF" "$tmp_conf"
 
   case "$src" in
-    builtin:*)
-      bkey="${src#builtin:}"
-      bline=$(builtin_line_for_key "$bkey") || { op_log -1 "找不到内置预设: $bkey"; echo "找不到内置预设: $bkey" >&2; exit 2; }
-      if grep -q "^${bkey}|" "$tmp_conf" 2>/dev/null; then
-        op_log -1 "内置条目 $bkey 已存在"
-        echo "内置条目 $bkey 已在当前列表中。" >&2; exit 2
-      fi
-      printf '%s\n' "$bline" >> "$tmp_conf"
-      if [ "$is_live" = "true" ]; then
-        op_log 25 "准备添加内置预设条目: $bkey"
-        out=$("$repack" install --device "$bootdev" --payload-dir "$payload" --entries-file "$tmp_conf" --require-running-kernel --execute)
-        mv -f "$tmp_conf" "$ENTRIES_CONF"
-        printf '%s\n' "$out" > "$INSTALL_STATE"
-        op_log 99 "已添加内置条目 $bkey 并同步 entries.conf"
-        emit_boot_op_result "$out"
-      else
-        mv -f "$tmp_conf" "$ENTRIES_CONF"
-        emit_staged_result "add-entry"
-      fi
-      ;;
     *)
       validate_user_path "$src"
       if [ -n "$opt_name" ]; then
@@ -670,8 +635,6 @@ do_add_entry() {
       tmp_uefi="$ENTRIES_DIR/$new_key.tmp.$$"
       final_uefi="$ENTRIES_DIR/$new_key.uefi"
 
-      base_a=""
-      [ ! -f "$payload/linux.uefi" ] || base_a="--base-uefi $payload/linux.uefi"
       name_a=""; [ -z "$opt_name" ] || name_a="--name"
       icon_a=""; [ -z "$opt_icon" ] || icon_a="--icon"
       acc_a="";  [ -z "$opt_accent" ] || acc_a="--accent"
@@ -680,7 +643,7 @@ do_add_entry() {
       # shellcheck disable=SC2086
       imp=$("$repack" import-uefi --file "$src" --payload-dir "$payload" \
         ${name_a:+$name_a "$opt_name"} ${icon_a:+$icon_a "$opt_icon"} ${acc_a:+$acc_a "$opt_accent"} \
-        --direct-windows "$dw" --windows-menu-seconds "$opt_sec" $base_a --output "$tmp_uefi")
+        --direct-windows "$dw" --windows-menu-seconds "$opt_sec" --output "$tmp_uefi")
 
       f_name=$(json_field_str "$imp" name)
       f_icon=$(json_field_str "$imp" icon)
@@ -732,7 +695,6 @@ do_upgrade_entry() {
   eicon=$(printf '%s' "$line" | cut -d'|' -f3)
   eacc=$(printf '%s' "$line" | cut -d'|' -f4)
   epath=$(printf '%s' "$line" | cut -d'|' -f5)
-  case "$epath" in /*) efull="$epath" ;; *) efull="$payload/$epath" ;; esac
 
   src_base=$(basename "$fp")
   [ "$is_live" != "true" ] || op_log 10 "正在导入新镜像 $src_base → 替换 $ename"
@@ -742,16 +704,10 @@ do_upgrade_entry() {
   tmp_conf="$STATE_DIR/entries.tmp.$$"
   trap 'rm -f "$tmp_uefi" "$tmp_conf"' EXIT
 
-  hint_arg=""
-  case "$eicon" in linux|macos|windows) hint_arg="--kind-hint $eicon" ;; esac
-  base_arg=""
-  if [ -f "$efull" ]; then base_arg="--base-uefi $efull"
-  elif [ -f "$payload/linux.uefi" ]; then base_arg="--base-uefi $payload/linux.uefi"; fi
-
   # shellcheck disable=SC2086
-  imp=$("$repack" import-uefi --file "$fp" --payload-dir "$payload" $hint_arg \
+  imp=$("$repack" import-uefi --file "$fp" --payload-dir "$payload" \
     --name "$ename" --icon "$eicon" --accent "$eacc" --direct-windows "$dw" --windows-menu-seconds "$opt_sec" \
-    $base_arg --output "$tmp_uefi")
+    --output "$tmp_uefi")
 
   : > "$tmp_conf"
   _c=0
@@ -866,47 +822,6 @@ do_windows_direct_entry() {
   fi
 }
 
-do_reset_entry() {
-  idx="$1"
-  is_live=false
-  boot_is_wrapped && is_live=true
-  if [ "$is_live" = "true" ]; then
-    op_log_init "准备恢复条目 #$idx 为内置默认"
-    piano_check_unlocked
-  fi
-  case "$idx" in [1-5]) ;; *) op_log -1 "非法条目编号"; echo "条目编号必须为 1..5。" >&2; exit 2 ;; esac
-  line=$(get_config_line_by_idx "$idx") || { op_log -1 "找不到条目 #$idx"; echo "找不到条目 #$idx" >&2; exit 2; }
-  ekey=$(printf '%s' "$line" | cut -d'|' -f1)
-  bline=$(builtin_line_for_key "$ekey") || { op_log -1 "条目 $ekey 不是内置预设"; echo "条目 $ekey 不是内置预设，无法恢复默认。" >&2; exit 2; }
-
-  tmp_conf="$STATE_DIR/entries.tmp.$$"
-  trap 'rm -f "$tmp_conf"' EXIT
-  : > "$tmp_conf"
-  _c=0
-  while IFS= read -r _ln || [ -n "$_ln" ]; do
-    case "$_ln" in ''|'#'*) printf '%s\n' "$_ln" >> "$tmp_conf"; continue ;; esac
-    _c=$((_c + 1))
-    if [ "$_c" = "$idx" ]; then
-      printf '%s\n' "$bline" >> "$tmp_conf"
-    else
-      printf '%s\n' "$_ln" >> "$tmp_conf"
-    fi
-  done < "$ENTRIES_CONF"
-
-  if [ "$is_live" = "true" ]; then
-    out=$("$repack" install --device "$bootdev" --payload-dir "$payload" --entries-file "$tmp_conf" --require-running-kernel --execute)
-    mv -f "$tmp_conf" "$ENTRIES_CONF"
-    rm -f "$ENTRIES_DIR/$ekey.uefi" "$ENTRIES_DIR/$ekey.label"
-    printf '%s\n' "$out" > "$INSTALL_STATE"
-    op_log 99 "已恢复 $ekey 为内置默认 UEFI"
-    emit_boot_op_result "$out"
-  else
-    mv -f "$tmp_conf" "$ENTRIES_CONF"
-    rm -f "$ENTRIES_DIR/$ekey.uefi" "$ENTRIES_DIR/$ekey.label"
-    emit_staged_result "reset-entry"
-  fi
-}
-
 do_remove_entry() {
   idx="$1"
   is_live=false
@@ -949,11 +864,11 @@ do_remove_entry() {
 }
 
 main() {
-piano_ensure_entries_conf "$STATE_DIR" "$payload"
+piano_ensure_entries_conf "$STATE_DIR"
 
 # Refresh again before any operation that consumes the installed entry list.
 case "$operation" in
-  add-entry|upgrade-entry|reset-entry|remove-entry|reinstall|install-inactive)
+  add-entry|upgrade-entry|remove-entry|reinstall|install-inactive)
     active_status=$(inspect_active_entries) || {
       echo "无法校验当前 BOOT 或模块引导组件。" >&2
       exit 1
@@ -993,9 +908,9 @@ case "$operation" in
       post_reboot_ota)
         echo "OTA 自动检测: 当前槽位 ($slot) 为原厂 BOOT（内核校验一致），打开 WebUI 可一键恢复多系统引导！" ;;
       not_installed)
-        echo "当前状态: 尚未安装多系统引导（当前为原厂 BOOT），打开 WebUI 可自由选择内置/自定义 UEFI 并一键安装。" ;;
+        echo "当前状态: 尚未安装多系统引导（当前为原厂 BOOT），打开 WebUI 导入系统镜像后一键安装。" ;;
       migrate_multiboot)
-        echo "当前状态: 检测到可无损迁移的旧版引导，打开 WebUI 可一键升级至 MultiBoot v2。" ;;
+        echo "当前状态: 检测到可无损迁移的 SunUEFI 合体引导，打开 WebUI 可一键升级至 MultiBoot v2。" ;;
       *)
         if [ "$tname" = "menu" ] || [ -z "$tname" ]; then
           echo "启动策略: 开机弹出多系统选单（按住音量键可强制显示全部条目）"
@@ -1031,11 +946,7 @@ case "$operation" in
     ;;
   inspect-uefi)
     validate_user_path "$arg1"
-    if [ -n "$arg2" ]; then
-      exec "$repack" inspect-uefi --file "$arg1" --kind-hint "$arg2"
-    else
-      exec "$repack" inspect-uefi --file "$arg1"
-    fi
+    exec "$repack" inspect-uefi --file "$arg1"
     ;;
   add-entry)
     do_add_entry "$arg1" "$arg2" "$arg3" "$arg4" "$arg5" "$arg6"
@@ -1048,9 +959,6 @@ case "$operation" in
     ;;
   windows-direct-entry)
     do_windows_direct_entry "$arg1" "$arg2" "$arg3"
-    ;;
-  reset-entry)
-    do_reset_entry "$arg1"
     ;;
   remove-entry)
     do_remove_entry "$arg1"

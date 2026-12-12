@@ -28,6 +28,7 @@
 - [条目名称规范](#条目名称规范)
 - [仓库结构](#仓库结构)
 - [从源码构建与测试](#从源码构建与测试)
+- [Lite：内置键盘固件与 BootShim 说明](#lite内置键盘固件与-bootshim-说明)
 - [安全机制与故障恢复](#安全机制与故障恢复)
 - [致谢与上游项目](#致谢与上游项目)
 - [许可证](#许可证)
@@ -56,10 +57,10 @@ flowchart LR
 | 模块 | 能力说明 |
 | --- | --- |
 | **Pre-UEFI 选单 (`selector/`)** | 裸机 3200×2136 60fps 抗锯齿矢量 UI（自适应 2/3/4/5/6 卡片 Dark Horizontal Dock）；内置 EL1 1:1 MMU + 脏矩形突发刷新；支持 **音量键** 与 **Nanosic WN8030 原装磁吸键盘**（方向键 / `1..6` / `Enter` / `Esc`）；支持按住音量键在启动瞬间强制绕过直进策略与隐藏状态。 |
-| **统一载荷容器 (`PIANO-UEFIv1`)** | 256 B 自校验头 + 全量 SHA-256，一套管线自动识别并封装 `.uefi`、AuxiliaryOS `.img`（可选自动注入直进 Windows）、SunUEFI `app.bin` / `fd.bin` / `boot.img`、UniXNU `.bin` 与裸 UEFI `.fd`（自动附加 432 B `BootShim`）。 |
+| **统一载荷容器 (`PIANO-UEFIv1`)** | 256 B 自校验头 + 全量 SHA-256，按文件头精确识别并封装：原生 `.uefi`、SunUEFI 官方合体 `boot.img`、AuxiliaryOS `.img`（可选自动注入直进 Windows）、自带 BootShim 的 UEFI 镜像（Project Mu / EDK2 / UniXNU）。 |
 | **8 KiB 原子请求页 (`PIANO-NEXTv1` v2)** | 双页乒乓写入 + 单调递增序号 + IEEE CRC32；切换「下次开机目标」或「选单显示/隐藏（`HiddenMask`）」仅改写 4 KiB，耗时约 40 ms，断电自动回退旧页且无需重打包 96 MiB。 |
-| **原厂无损还原 (`PIANO-RSTRv1` v3)** | 打包前强制执行内存 96 MiB 逐字节往返自检；支持随时无损还原出与原厂 SHA-256 完全一致的 `boot`，并兼容从旧版 `PIANO-MULTIv1`、`PIANO-DUALv1` 及原版 `SUNUEFI-SPLITv1` 一键无损迁移。 |
-| **Android 图形化 WebUI (`module/`)** | 兼容 KernelSU / SukiSU / Magisk：双阶段极速加载、后台异步实时进度条与终端日志流、空选态自由挑选内置/自定义 UEFI（暂存队列不误刷 BOOT）、「开机方式」严格关联实装条目、A/B 槽位 OTA 自动检测与重启前预装到非活动槽位。 |
+| **原厂无损还原 (`PIANO-RSTRv1` v3)** | 打包前强制执行内存 96 MiB 逐字节往返自检；支持随时无损还原出与原厂 SHA-256 完全一致的 `boot`，并支持从 SunUEFI 官方 `SUNUEFI-SPLITv1` 合体 BOOT 无损迁移。 |
+| **Android 图形化 WebUI (`module/`)** | 兼容 KernelSU / SukiSU / Magisk：双阶段极速加载、后台异步实时进度条与终端日志流、导入暂存队列（不误刷 BOOT）、「开机方式」严格关联实装条目、A/B 槽位 OTA 自动检测与重启前预装到非活动槽位。 |
 | **PC 纯 Python 离线工具 (`tools/`)** | [piano_multiboot_offline.py](tools/piano_multiboot_offline.py) 零第三方依赖，仅做本地文件输入/输出（严禁访问任何设备节点），打包结果与 C 版 `piano-multiboot-repack` **96 MiB 逐字节 100% 一致**。 |
 
 ---
@@ -68,48 +69,55 @@ flowchart LR
 
 ### 方式一：Android 模块（KernelSU / SukiSU / Magisk）
 
-提供两个预配置刷机包版本（共用同一套模块代码与动态条目管理能力）：
+[Releases](https://github.com/SKI-NIGHT/piano-multiboot/releases) 提供以下发布文件：
 
-- **`Piano-MultiBoot-Dual-v1.1.0.zip`**（约 15 MiB）：轻量起步，内置 Windows (`windows.uefi`)，后续可随时导入自定义 UEFI。
-- **`Piano-MultiBoot-Quad-v1.1.0.zip`**（约 47 MiB）：完整内置预设，包含 Linux (`linux.uefi`)、macOS (`macos.uefi`)、Windows (`windows.uefi`)。
+| 文件 | 说明 |
+| --- | --- |
+| **`Piano-MultiBoot-Lite-v2.0.0.zip`** | KernelSU / SukiSU / Magisk 引导助手模块。含源码构建的 Selector、静态 ARM64 工具与 WN8030 磁吸键盘固件，**不含任何第三方系统镜像**，安装后在 WebUI 自行导入。 |
+| **`piano-multiboot-offline-pc-v2.0.0.zip`** | PC 端纯 Python 离线工具包（含 `selector.bin` / `pogo_fw.lz4` / `policy.json` 与 Linux x86_64 C CLI）。 |
+| **`piano-multiboot-cli-arm64-v2.0.0.tar.gz`** | Android ARM64 静态 CLI（`piano-multiboot-repack` / `piano-multiboot-request`）与 `payload/`（`selector.bin` / `pogo_fw.lz4` / `policy.json`）。 |
+| `SHA256SUMS.txt` | 上述文件的 SHA-256 校验值。 |
+
+> [!NOTE]
+> v2.0.0 起只发布 Lite 单轨模块：不再提供 Dual / Quad 内置镜像包和内置预设，不再内置 BootShim，也不再支持 `PIANO-MULTIv1` / `PIANO-DUALv1` 等早期过渡格式（请先刷回同版本原厂 BOOT 再安装）。
 
 **安装步骤：**
 
 1. 确保设备已解锁 Bootloader，且 Android 已具备 KernelSU / SukiSU / Magisk 环境。
-2. 在模块管理器中刷入 `Dual` 或 `Quad` ZIP：
-   - **按音量＋**：立即使用当前槽位原厂内核打包并写入 `boot`（按所刷版本默认预设安装，写入后自动执行 96 MiB 读回校验）。
-   - **按音量－**（或等待 30 秒超时）：**仅安装引导助手模块，不修改 `boot`**；默认不预选内置镜像，方便重启后进 WebUI 自由勾选。
-3. **首次安装请重启一次 Android** 让模块正式生效，随后在模块管理器中打开 **WebUI**：
-   - 未安装态下可自由点击下方内置胶囊或 `+ 新增` 导入自定义 UEFI，选好后点 **「立即安装」**；
+2. 在模块管理器中刷入 `Piano-MultiBoot-Lite-v2.0.0.zip`。刷入过程**只安装模块文件，绝不修改 `boot`**。
+3. **重启一次 Android** 让模块生效，随后在模块管理器中打开 **WebUI**：
+   - 未安装态下点击 `+ 新增` 导入 `.uefi`、SunUEFI 官方 `boot.img`、AuxiliaryOS `.img` 或自带 BootShim 的 UEFI 镜像，选好后点 **「立即安装」**；
    - 已安装态下可瞬时切换开机方式、一键显示/隐藏条目、增删或原地升级任意 UEFI、以及在系统 OTA 重启前一键预装到非活动槽位；
    - 在模块管理器中卸载本模块或点击 WebUI 底部 **「还原原厂 BOOT」** 均可无损恢复原厂引导。
 
 ### 方式二：PC 端纯 Python 离线管理（零设备读写）
 
-无需安装 Android 模块、无需 Root、无需 WSL 或 C 编译器，任意装有 Python 3.8+ 的电脑均可直接离线编辑 96 MiB `boot.img` 并输出新镜像：
+无需安装 Android 模块、无需 Root、无需 WSL 或 C 编译器，任意装有 Python 3.8+ 的电脑均可直接离线编辑 96 MiB `boot.img` 并输出新镜像。
+
+下载并解压 `piano-multiboot-offline-pc-v2.0.0.zip` 后，脚本位于包根目录，内置组件在 `payload/`（下文以源码仓库路径 `tools/` 为例，使用发布包时去掉 `tools/` 前缀即可）：
 
 ```bash
-# 1. 查看任意 96 MiB boot.img 状态（支持原厂 / MultiBoot v2 / 旧版）
+# 1. 查看任意 96 MiB boot.img 状态（支持原厂 / MultiBoot v2 / SunUEFI 合体）
 python3 tools/piano_multiboot_offline.py status boot_stock.img
 
-# 2. 按预设或自定义组合离线打包（自动生成新文件，绝不覆写原文件）
-python3 tools/piano_multiboot_offline.py install -i boot_stock.img -o boot_quad.img --preset quad
-python3 tools/piano_multiboot_offline.py install -i boot_stock.img -o boot_custom.img \
-  --entry windows \
-  --entry "UEFI_SHELL|uefi|A855F7|MyUEFI.fd"
+# 2. 用自备的载荷离线打包（自动生成新文件，绝不覆写原文件）
+#    --entry 格式："名称|图标|强调色|文件路径"（图标：linux / macos / windows / uefi；强调色留空则按图标取默认色）
+python3 tools/piano_multiboot_offline.py install -i boot_stock.img -o boot_mb.img --payload-dir payload \
+  --entry "WINDOWS|windows||AuxiliaryOS.img" \
+  --entry "MACOS|macos||macos.uefi"
 
 # 3. 增删 / 升级 / 重命名条目
-python3 tools/piano_multiboot_offline.py add -i boot_quad.img -o boot_5os.img -f MyUEFI.fd --name "UEFI SHELL" --icon uefi
-python3 tools/piano_multiboot_offline.py rename -i boot_5os.img -o boot_ren.img -e "UEFI SHELL" --name "EDK2_2.1+"
-python3 tools/piano_multiboot_offline.py upgrade -i boot_ren.img -o boot_upg.img -e linux -f app.bin
-python3 tools/piano_multiboot_offline.py remove -i boot_upg.img -o boot_4os.img -e macos
+python3 tools/piano_multiboot_offline.py add -i boot_mb.img -o boot_3os.img -f MyUEFI.img --name "UEFI SHELL" --icon uefi
+python3 tools/piano_multiboot_offline.py rename -i boot_3os.img -o boot_ren.img -e "UEFI SHELL" --name "EDK2_2.1+"
+python3 tools/piano_multiboot_offline.py upgrade -i boot_ren.img -o boot_upg.img -e windows -f AuxiliaryOS_new.img
+python3 tools/piano_multiboot_offline.py remove -i boot_upg.img -o boot_2os.img -e macos
 
 # 4. 离线修改默认开机目标或选单隐藏状态（仅更新 8 KiB 请求页）
-python3 tools/piano_multiboot_offline.py switch -i boot_quad.img -o boot_win.img --target windows --hide macos
+python3 tools/piano_multiboot_offline.py switch -i boot_mb.img -o boot_win.img --target windows --hide macos
 
 # 5. 导出内置 .uefi 容器，或无损还原原厂 96 MiB boot.img
-python3 tools/piano_multiboot_offline.py extract-entries -i boot_quad.img -d ./exported_uefi
-python3 tools/piano_multiboot_offline.py restore -i boot_quad.img -o boot_restored_stock.img
+python3 tools/piano_multiboot_offline.py extract-entries -i boot_mb.img -d ./exported_uefi
+python3 tools/piano_multiboot_offline.py restore -i boot_mb.img -o boot_restored_stock.img
 ```
 
 ### AuxiliaryOS 的 Windows 直启
@@ -119,7 +127,7 @@ python3 tools/piano_multiboot_offline.py restore -i boot_quad.img -o boot_restor
 仅在找到唯一的 Windows Boot Manager 时自动启动。找不到或发现多个时，保留原 AuxiliaryOS 菜单。PC 工具可以直接修改现有 BOOT 镜像，无需重新导入原文件。
 
 ```bash
-python3 tools/piano_multiboot_offline.py windows-direct -i boot_quad.img -o boot_direct.img -e "WINDOWS DP" --direct-windows 1 --windows-menu-seconds 0
+python3 tools/piano_multiboot_offline.py windows-direct -i boot_mb.img -o boot_direct.img -e windows --direct-windows 1 --windows-menu-seconds 0
 ```
 
 `status` 会显示各 AuxiliaryOS 条目的直启状态。同时支持在 `pack-uefi`、`install`、`add` 和 `upgrade` 导入时设置这两个参数。导入预封装的 AuxiliaryOS 时，省略参数会保留原设置。
@@ -146,13 +154,15 @@ piano-multiboot/
 ├── android-tools/           # 静态 AArch64 / Host C CLI（piano-multiboot-repack & piano-multiboot-request）
 ├── aux-fastefi/             # AuxiliaryOS fast-EFI v3 内存映射加速与 TZC5 温控补丁源码与测试
 ├── module/                  # Magisk / KernelSU / SukiSU 模块脚本与 WebUI (HTML/CSS/JS)
+├── vendor/sunuefi/          # 第三方材料说明（WN8030 键盘固件来源，打包为 THIRD_PARTY.md）
 ├── tools/
 │   ├── piano_multiboot_offline.py   # PC 端纯 Python 离线管理工具（零依赖、零设备读写）
 │   ├── build_selector.sh            # 编译零重定位 / 零 .bss 的 selector.bin
 │   ├── build_android_tools.sh       # 交叉编译 ARM64 静态版与 Host x86_64 C CLI
-│   ├── build_payloads.py            # 打包统一 PIANO-UEFIv1 载荷与 dual/quad 预设
-│   └── build_module_zip.py          # 打包规范 LF/POSIX 权限的模块刷机包
-├── tests/                   # 13 阶段全栈自动化测试（含 5000+ fast-EFI 单测与 Python<->C 逐字节对拍）
+│   ├── prepare_pogo.py              # 获取并校验转换 WN8030 键盘固件 (pogo_fw.lz4)
+│   ├── build_module_zip.py          # 打包规范 LF/POSIX 权限的 Lite 模块刷机包
+│   └── package_release.sh           # 生成 Lite / ARM64 CLI / PC 离线三个发布产物与 SHA256SUMS
+├── tests/                   # 自闭环测试（fixtures.py 生成全部合成镜像；C<->Python 逐字节对拍）
 ├── docs/ARCHITECTURE.md     # 二进制格式与 A/B OTA 状态机技术规范
 ├── build_all.sh             # 一键构建脚本
 ├── CHANGELOG.md             # 变更记录
@@ -172,15 +182,35 @@ piano-multiboot/
 ### 构建与验证命令
 
 ```bash
-# 仅构建 Host / ARM64 CLI 工具
-bash tools/build_android_tools.sh
-
-# 完整构建 selector + CLI + 载荷 + Dual/Quad 模块 ZIP（可通过环境变量覆写上游输入路径）
+# 一键构建 selector + CLI + 键盘固件 + 三个发布产物（输出到 build/release-dist/）
 bash build_all.sh
 
-# 运行 13 阶段自动化测试套件（包含 Python 离线工具与 C 工具的 96 MiB 逐字节一致性验证）
+# 或分步执行
+bash tools/build_selector.sh
+bash tools/build_android_tools.sh
+python3 tools/prepare_pogo.py --download -o build/pogo_fw.lz4
+bash tools/package_release.sh
+
+# 运行自闭环测试套件（不依赖任何外部镜像；可选 PIANO_REAL_IMAGES_DIR 对真实镜像做识别检查）
 bash tests/run_tests.sh
 ```
+
+---
+
+## Lite：内置键盘固件与 BootShim 说明
+
+三个发布产物都包含从固定 SunUEFI 提交获取并校验转换的 WN8030 原厂 MCU 固件（`pogo_fw.lz4`）与 `policy.json`，不含第三方 OS 载荷。该固件不适用本项目 BSD 源码许可；其再分发授权尚未独立确认。来源见 [第三方材料说明](vendor/sunuefi/README.md)。
+
+v2.0.0 起不再内置 BootShim：导入的 UEFI 镜像必须自带与其 FD_BASE / FD_SIZE 匹配的 BootShim（SunUEFI、Project Mu、EDK2、UniXNU 的官方发布均如此），不带 BootShim 的裸 `.fd` 会被拒绝。
+
+下列命令仅供源码构建或手动重新生成固件使用，Release 用户无需单独下载。
+
+```bash
+python3 tools/prepare_pogo.py --download -o pogo_fw.lz4
+# 或：python3 tools/prepare_pogo.py --input MCU_Upgrade.bin -o pogo_fw.lz4
+```
+
+用户主动下载固定 SunUEFI 版本并校验 SHA-256，或导入相同版本本地固件。将输出放入离线工具 payload/ 目录，或以 root 权限复制到已安装模块的 `/data/adb/modules/piano_multiboot/payload/pogo_fw.lz4`，随后通过 WebUI 重新安装引导（先确认槽位并备份原厂 BOOT）。仅复制文件不会更新 BOOT；工具本身不访问设备、不刷写。当前 payload 中校验通过的全局 Pogo 固件优先于条目内嵌固件，确保更新后生效。
 
 ---
 
@@ -212,14 +242,3 @@ bash tests/run_tests.sh
 
 本项目代码采用 **[BSD-2-Clause-Patent](LICENSE)** 许可证发布。
 再分发或二次开发时请保留各源码文件原有的版权与许可证声明；如引用了 [Project SunUEFI](https://github.com/slwyts/Project-SunUEFI) 相关设计、固件或文档，请一并遵守上游署名要求并链接回原仓库。
-
-## Lite：BootShim 与内置键盘固件
-
-Lite 与 PC 离线包内置从 BSD-2-Clause-Patent SunUEFI 源码构建的 BootShim，适用于链接地址 0xA7100000、长度 0x300000 的兼容 FD；其他 FD 请使用匹配的 Shim 或预封装载荷。来源见 [vendor/sunuefi](vendor/sunuefi)。公开 Lite 和 PC 包包含从固定 SunUEFI 提交获取并校验转换的 WN8030 原厂 MCU 固件（pogo_fw.lz4），不含第三方 OS 载荷。该固件不适用本项目 BSD 源码许可；其再分发授权尚未独立确认。来源见 [第三方材料说明](vendor/sunuefi/README.md)。下列命令仅供源码构建或手动重新生成使用，Release 用户无需单独下载。
-
-```bash
-python3 tools/prepare_pogo.py --download -o pogo_fw.lz4
-# 或：python3 tools/prepare_pogo.py --input MCU_Upgrade.bin -o pogo_fw.lz4
-```
-
-PC 发布包中的脚本在根目录（去掉 tools/）。用户主动下载固定 SunUEFI 版本并校验 SHA-256，或导入相同版本本地固件。将输出放入离线工具 payload/ 目录，或以 root 权限复制到已安装模块的 `/data/adb/modules/piano_multiboot/payload/pogo_fw.lz4`，随后通过 WebUI 重新安装引导（先确认槽位并备份原厂 BOOT）。仅复制文件不会更新 BOOT；工具本身不访问设备、不刷写。当前 payload 中校验通过的全局 Pogo 固件优先于条目内嵌固件，确保更新后生效。

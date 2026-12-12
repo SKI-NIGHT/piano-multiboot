@@ -4,6 +4,20 @@
 
 ---
 
+## v2.0.0 (开发中)
+
+### 第一步：Lite 单轨精简（不兼容变更）
+
+- **刷模块不再写 BOOT**：`customize.sh` 只校验设备与架构、设置权限并初始化 `/data/adb/piano-multiboot`；删除音量键安装逻辑。所有 BOOT 写入统一由进系统后的 WebUI / `manager.sh` 完成。
+- **删除 Dual / Quad 构建与内置预设**：移除 `build_payloads.py`、`default_entries.conf`、内置条目胶囊与「恢复默认」，以及离线工具的 `--preset` 和 `builtin:` 别名。所有条目统一存放在 `/data/adb/piano-multiboot/entries/`。
+- **删除内置 BootShim**：移除 `bootshim.bin` 及其构建脚本、`policy.json` 中的 `bootshim_*` 字段，以及 `--bootshim`。不带 BootShim 的裸 `.fd` 改为明确拒绝。
+- **删除局部更新与类型提示**：移除 `--kind-hint`、`--base-uefi`、`--pogo-from` 以及单独 `app.bin` / `fd.bin` 导入。
+- **删除早期过渡格式**：不再迁移 / 还原 `PIANO-MULTIv1`、`PIANO-DUALv1`，不再导入旧的单条目私有格式。遇到这类 BOOT 会拒绝写入并提示先刷回原厂 BOOT。
+- 三个发布产物（Lite ZIP、PC 离线包、ARM64 CLI）都配齐 `pogo_fw.lz4` 与 `policy.json`；新增 `tools/package_release.sh`。
+- WebUI 打开时若当前槽位是未包装的原厂 BOOT，且 `entries.conf` 里残留已不存在的旧路径，会自动剔除这些条目后重试，避免界面卡死。
+- 卸载模块只还原本模块包装的 `PIANO-MULTIv2` BOOT，不再顺带还原用户自己刷的 SunUEFI 合体 BOOT。
+- 测试改为自闭环：`tests/fixtures.py` 生成全部合成镜像，不再依赖本地外部路径。
+
 ## v1.2.0 (2026-12-12)
 
 ### Lite 与 PC 工具

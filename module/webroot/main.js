@@ -19,12 +19,10 @@ const I18N = {
     saveReboot: '保存并重启',
     entriesTitle: '系统条目与 UEFI 管理',
     entriesSub: '增删条目、瞬时显示/隐藏、统一升级任意 UEFI / AuxOS',
-    entriesSubStaging: '安装前可自由增删内置或自定义 UEFI（已选 {count} 项 · 约 {size}，暂不写入 BOOT）',
-    entriesSubStagingEmpty: '尚未选择任何 UEFI 条目，点击下方内置预设或右上角「+ 新增」添加',
-    inlineBuiltinsLbl: '可选内置引导（点击加入）',
+    entriesSubStaging: '安装前可自由增删要导入的 UEFI / 系统镜像（已选 {count} 项 · 约 {size}，暂不写入 BOOT）',
+    entriesSubStagingEmpty: '尚未选择任何条目，点击右上角「+ 新增」导入 .uefi / SunUEFI / AuxiliaryOS / UEFI 镜像',
     addEntryBtn: '+ 新增',
     androidFixedDesc: '原厂 Android GKI 内核 · 始终包含',
-    builtinTag: '内置默认',
     hiddenTag: '已隐藏',
     stagedTag: '待安装',
     bootEmptyTitle: '当前为原厂 Android 引导',
@@ -34,12 +32,10 @@ const I18N = {
     actHide: '在选单中隐藏',
     actShow: '在选单中显示',
     actUpgrade: '升级 UEFI 镜像',
-    actReset: '恢复默认',
     actRemove: '移除条目',
     addModalTitle: '新增 OS / UEFI 条目',
-    builtinsLbl: '快速添加内置预设',
-    customUefiLbl: '或导入自定义 UEFI / AuxOS 镜像',
-    customUefiHint: '自动识别 .uefi / AuxiliaryOS .img / SunUEFI / UniXNU / 裸 UEFI .fd（自动附加 BootShim）',
+    customUefiLbl: '导入 UEFI / 系统镜像',
+    customUefiHint: '自动识别 .uefi / SunUEFI 官方 boot.img / AuxiliaryOS .img / 自带 BootShim 的 UEFI 镜像',
     pickFileBtn: '从存储选择文件…',
     entryNameLbl: '卡片名称 (最多15字符)',
     entryNameHint: '仅支持 1~15 位英文、数字、空格及 - _ . +',
@@ -77,7 +73,7 @@ const I18N = {
     confirm: '确认',
     stReady: '多系统 v2 已就绪',
     stStock: '当前为原厂引导',
-    stMigrate: '检测到旧版引导（可无损升级）',
+    stMigrate: '检测到 SunUEFI 合体引导（可无损升级）',
     stMismatch: '内核不一致，请先重启',
     stForeign: '存在不支持的外部引导',
     routeMenu: '多系统选单',
@@ -100,8 +96,8 @@ const I18N = {
     otaPostDesc: '一键重新安装多系统引导',
     otaPostBtn: '一键恢复',
     otaNotInstTitle: '尚未安装多系统引导',
-    otaNotInstDesc: '可在下方自由选择内置或自定义 UEFI，确认后一键写入槽位 {slot}',
-    otaNotInstEmptyDesc: '请先在下方至少选择一个内置或自定义 UEFI 条目后再安装',
+    otaNotInstDesc: '可在下方导入 UEFI / 系统镜像，确认后一键写入槽位 {slot}',
+    otaNotInstEmptyDesc: '请先在下方至少导入一个 UEFI / 系统镜像条目后再安装',
     otaNotInstBtn: '立即安装',
     otaMigTitle: '可一键升级为 MultiBoot v2',
     otaMigDesc: '已校验原厂内核，无需电脑即可无损升级',
@@ -120,29 +116,22 @@ const I18N = {
     installFirstBody: '将保留当前 Android 原厂内核并写入已选 {count} 个 UEFI 条目（{names}），写入后自动 96 MB 读回校验。',
     installInactTitle: '预装到非活动槽位 ({slot})？',
     installInactBody: '不影响当前运行槽位，完成后即可放心重启更新。',
-    addBuiltinTitle: '添加内置条目 {name}？',
-    addBuiltinBody: '将把 {name} 写入 BOOT 分区并自动校验。',
     removeTitle: '移除条目 {name}？',
     removeBody: '将从 BOOT 中移除该 UEFI 载荷并释放空间（可随时重新添加）。',
-    resetTitle: '恢复 {name} 内置默认？',
-    resetBody: '将移除自定义镜像并切回模块内置默认 UEFI。',
     restoreTitle: '还原原厂 BOOT？',
     restoreBody: '将移除多系统选单，恢复为未修改的官方引导。',
     validating: '正在统一检测 UEFI / 镜像格式…',
     validPrefix: '✓ 已识别 · ',
     invalidPrefix: '✕ 无法识别：',
-    bootshimNote: ' · 自动附加 432B BootShim',
     working: '正在处理，请勿断电…',
     savedOk: '启动方式已保存',
     hiddenOk: '已更新选单显示状态',
     addedOk: '已添加新条目并写入 BOOT',
     upgradedOk: '条目 UEFI 已升级完成',
     removedOk: '已移除条目并释放 BOOT 空间',
-    resetOk: '已恢复内置默认',
     stagedAddedOk: '已加入待安装列表',
     stagedRemovedOk: '已从待安装列表移除',
     stagedUpgradedOk: '已更新待安装条目',
-    stagedResetOk: '已恢复待安装内置默认',
     rebooting: '正在重启…',
     installOk: 'MultiBoot v2 已就绪',
     installInactOk: '非活动槽位 {slot} 已预装完成',
@@ -159,7 +148,6 @@ const I18N = {
     progOpVis: '切换选单显示状态',
     progOpAdd: '新增系统条目',
     progOpUpg: '升级系统条目',
-    progOpReset: '恢复默认条目',
     progOpRemove: '移除系统条目',
     progOpInstall: '安装 / 同步 MultiBoot v2',
     progOpInact: '预装非活动槽位 ({slot})',
@@ -181,12 +169,10 @@ const I18N = {
     saveReboot: 'Save & Reboot',
     entriesTitle: 'OS Entries & Unified UEFI Manager',
     entriesSub: 'Add/remove entries, instant show/hide, upgrade any UEFI / AuxOS',
-    entriesSubStaging: 'Pick built-in or custom UEFI before install ({count} selected · ~{size}, not flashed yet)',
-    entriesSubStagingEmpty: 'No UEFI entries selected yet. Tap a built-in preset below or "+ Add".',
-    inlineBuiltinsLbl: 'Available Built-in UEFI (Tap to Add)',
+    entriesSubStaging: 'Import UEFI / OS images before install ({count} selected · ~{size}, not flashed yet)',
+    entriesSubStagingEmpty: 'No entries selected yet. Tap "+ Add" to import a .uefi / SunUEFI / AuxiliaryOS / UEFI image.',
     addEntryBtn: '+ Add',
     androidFixedDesc: 'Stock Android GKI kernel · Always included',
-    builtinTag: 'Built-in',
     hiddenTag: 'Hidden',
     stagedTag: 'Staged',
     bootEmptyTitle: 'Running Stock Android BOOT',
@@ -196,12 +182,10 @@ const I18N = {
     actHide: 'Hide from menu',
     actShow: 'Show in menu',
     actUpgrade: 'Upgrade UEFI image',
-    actReset: 'Reset to default',
     actRemove: 'Remove entry',
     addModalTitle: 'Add OS / UEFI Entry',
-    builtinsLbl: 'Quick Add Built-in Preset',
-    customUefiLbl: 'Or Import Custom UEFI / AuxOS File',
-    customUefiHint: 'Auto-detects .uefi / AuxiliaryOS .img / SunUEFI / UniXNU / raw UEFI .fd (auto BootShim)',
+    customUefiLbl: 'Import a UEFI / OS Image',
+    customUefiHint: 'Auto-detects .uefi / official SunUEFI boot.img / AuxiliaryOS .img / UEFI images with their own BootShim',
     pickFileBtn: 'Choose File from Storage…',
     entryNameLbl: 'Card Name (max 15 chars)',
     entryNameHint: '1–15 ASCII chars: A–Z, 0–9, space, - _ . +',
@@ -239,7 +223,7 @@ const I18N = {
     confirm: 'Confirm',
     stReady: 'MultiBoot v2 Ready',
     stStock: 'Stock BOOT',
-    stMigrate: 'Legacy Boot Detected',
+    stMigrate: 'SunUEFI Combined Boot Detected',
     stMismatch: 'Kernel Mismatch — Reboot First',
     stForeign: 'Unsupported External Wrapper',
     routeMenu: 'Multi-Boot Menu',
@@ -262,7 +246,7 @@ const I18N = {
     otaPostDesc: 'Restore MultiBoot in one tap',
     otaPostBtn: 'Restore Now',
     otaNotInstTitle: 'MultiBoot Not Installed Yet',
-    otaNotInstDesc: 'Choose built-in or custom UEFI entries below, then install to slot {slot}',
+    otaNotInstDesc: 'Import UEFI / OS images below, then install to slot {slot}',
     otaNotInstEmptyDesc: 'Select or add at least one UEFI entry below before installing',
     otaNotInstBtn: 'Install Now',
     otaMigTitle: 'Ready to Upgrade to MultiBoot v2',
@@ -282,29 +266,22 @@ const I18N = {
     installFirstBody: 'Wraps stock Android kernel with {count} selected UEFI entries ({names}) and verifies full 96 MB readback.',
     installInactTitle: 'Patch Inactive Slot ({slot})?',
     installInactBody: 'Active slot stays untouched. Safe to reboot after.',
-    addBuiltinTitle: 'Add Built-in {name}?',
-    addBuiltinBody: 'Adds {name} into BOOT with readback verification.',
     removeTitle: 'Remove {name}?',
     removeBody: 'Removes this UEFI payload from BOOT and frees space.',
-    resetTitle: 'Reset {name} to Default?',
-    resetBody: 'Removes custom image and restores module built-in UEFI.',
     restoreTitle: 'Restore Stock BOOT?',
     restoreBody: 'Removes MultiBoot and restores original stock BOOT.',
     validating: 'Inspecting UEFI / OS image…',
     validPrefix: '✓ Valid · ',
     invalidPrefix: '✕ Invalid: ',
-    bootshimNote: ' · Auto-prepends 432B BootShim',
     working: 'Processing, keep device powered…',
     savedOk: 'Boot mode saved',
     hiddenOk: 'Menu visibility updated',
     addedOk: 'Entry added and written to BOOT',
     upgradedOk: 'Entry UEFI upgraded',
     removedOk: 'Entry removed and BOOT space freed',
-    resetOk: 'Restored built-in default',
     stagedAddedOk: 'Added to install queue',
     stagedRemovedOk: 'Removed from install queue',
     stagedUpgradedOk: 'Staged entry updated',
-    stagedResetOk: 'Staged entry reset to default',
     rebooting: 'Rebooting…',
     installOk: 'MultiBoot v2 ready',
     installInactOk: 'Inactive slot {slot} patched',
@@ -321,7 +298,6 @@ const I18N = {
     progOpVis: 'Updating Menu Visibility',
     progOpAdd: 'Adding OS / UEFI Entry',
     progOpUpg: 'Upgrading Entry UEFI',
-    progOpReset: 'Resetting Entry to Default',
     progOpRemove: 'Removing OS Entry',
     progOpInstall: 'Installing / Syncing MultiBoot v2',
     progOpInact: 'Patching Inactive Slot ({slot})',
@@ -341,7 +317,6 @@ const ICON_SVG = {
 const SVG_EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
 const SVG_EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
 const SVG_UPGRADE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>';
-const SVG_RESET = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>';
 const SVG_TRASH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
 const SVG_FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
 const SVG_UP = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>';
@@ -453,8 +428,6 @@ function mergedEntries(st) {
   if (!st) return [];
   const live = installedEntries(st);
   const cfgs = Array.isArray(st.config_entries) ? st.config_entries : [];
-  const builtins = new Set((st.available_builtins || []).map((b) => b.key));
-  const hasBuiltin = (cfg) => !!cfg && builtins.has(cfg.key);
   if (st.wrapped && live.length > 0) {
     // An offline BOOT can have a different entry order and different files.
     const configMatches = !st.partial && st.same_entries === true;
@@ -462,9 +435,7 @@ function mergedEntries(st) {
       const cfg = configMatches && e.id > 0 ? cfgs.find((c) => c.id === e.id && c.name === e.name) : null;
       return Object.assign({}, e, {
         key: cfg ? cfg.key : (e.id === 0 ? 'android' : 'e' + e.id),
-        is_custom: cfg ? !!cfg.is_custom : false,
-        has_builtin: hasBuiltin(cfg),
-        source_label: cfg && cfg.is_custom ? cfg.source_label : '',
+        source_label: cfg ? cfg.source_label : '',
         staged: false,
       });
     });
@@ -475,7 +446,7 @@ function mergedEntries(st) {
     out.push({
       id: c.id, key: c.key, name: c.name, kind: c.kind || 'uefi_raw', icon: c.icon, accent: c.accent,
       hidden: false, payload_bytes: c.bytes || 0,
-      is_custom: !!c.is_custom, has_builtin: hasBuiltin(c), source_label: c.is_custom ? c.source_label : '',
+      source_label: c.source_label || '',
       staged: true,
     });
   });
@@ -483,11 +454,10 @@ function mergedEntries(st) {
 }
 
 function entrySourceText(entry) {
-  if (entry.is_custom && /^boot-[0-9a-f]{32}-[1-5]\.uefi$/.test(entry.source_label || '')) {
+  if (/^boot-[0-9a-f]{32}-[1-5]\.uefi$/.test(entry.source_label || '')) {
     return t('entrySourceBoot');
   }
-  if (entry.is_custom) return entry.source_label || '';
-  return entry.has_builtin ? t('builtinTag') : '';
+  return entry.source_label || '';
 }
 
 function renderBootModes(st) {
@@ -640,19 +610,7 @@ function renderEntriesList(st, entries, canMutate, canSwitch) {
       bUpg.addEventListener('click', () => startUpgradeEntry(e));
       acts.appendChild(bUpg);
 
-      /* 3. Reset to built-in default (only when customized built-in) */
-      if (e.is_custom && e.has_builtin) {
-        const bRst = document.createElement('button');
-        bRst.type = 'button';
-        bRst.className = 'act-btn';
-        bRst.title = t('actReset');
-        bRst.innerHTML = SVG_RESET;
-        bRst.disabled = !canMutate;
-        bRst.addEventListener('click', () => triggerResetEntry(e));
-        acts.appendChild(bRst);
-      }
-
-      /* 4. Remove Entry */
+      /* 3. Remove Entry */
       const bRem = document.createElement('button');
       bRem.type = 'button';
       bRem.className = 'act-btn danger';
@@ -668,26 +626,6 @@ function renderEntriesList(st, entries, canMutate, canSwitch) {
     list.appendChild(row);
   });
 
-  /* Inline quick-add pills for available built-in payloads not currently selected */
-  const inWrap = $('inline-builtins-wrap');
-  const inList = $('inline-builtins-list');
-  const avail = (st && Array.isArray(st.available_builtins))
-    ? st.available_builtins.filter((b) => !b.installed) : [];
-  inList.innerHTML = '';
-  if (avail.length > 0 && entries.length < 6) {
-    avail.forEach((b) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'builtin-pill';
-      btn.disabled = !canMutate;
-      btn.textContent = '+ ' + b.name + ' (' + fmtSize(b.bytes) + ')';
-      btn.addEventListener('click', () => triggerAddBuiltin(b));
-      inList.appendChild(btn);
-    });
-    inWrap.classList.remove('hidden');
-  } else {
-    inWrap.classList.add('hidden');
-  }
 }
 
 function renderState() {
@@ -955,7 +893,6 @@ function applyRequestDelta(res) {
 function applyHeavyDelta(res, action) {
   if (!curStatus || !res || typeof res !== 'object') return false;
   if (Array.isArray(res.config_entries)) curStatus.config_entries = res.config_entries;
-  if (Array.isArray(res.available_builtins)) curStatus.available_builtins = res.available_builtins;
   if (res.staged_only) return true;
   if (action === 'install-inactive' || action === 'restore-inactive') return false;
   if (res.operation === 'restore' || action === 'restore') {
@@ -1005,21 +942,6 @@ async function runStagedOp(action, args, okMsg) {
   } finally {
     setBusy(false);
   }
-}
-
-function triggerAddBuiltin(b) {
-  if (curStatus && !curStatus.wrapped) {
-    runStagedOp('add-entry', ['builtin:' + b.key], t('stagedAddedOk'));
-    return;
-  }
-  openConfirm(fmt('addBuiltinTitle', { name: b.name }), fmt('addBuiltinBody', { name: b.name }), async () => {
-    await runBootOp({
-      title: t('progOpAdd') + ' · ' + b.name,
-      okMsg: t('addedOk'),
-      action: 'add-entry',
-      args: ['builtin:' + b.key],
-    });
-  });
 }
 
 async function runBootOp({ title, okMsg, action, args = [], skipRefresh = false }) {
@@ -1183,27 +1105,6 @@ function openAddModal() {
   resetAddForm();
   const isWrapped = !!(curStatus && curStatus.wrapped);
   $('btn-confirm-add').textContent = isWrapped ? t('confirmAddBtn') : t('confirmAddStagedBtn');
-  const builtins = (curStatus && Array.isArray(curStatus.available_builtins))
-    ? curStatus.available_builtins.filter((b) => !b.installed) : [];
-  const blk = $('builtins-block');
-  const row = $('builtins-list');
-  row.innerHTML = '';
-  if (builtins.length > 0) {
-    builtins.forEach((b) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'builtin-pill';
-      btn.textContent = '+ ' + b.name + ' (' + fmtSize(b.bytes) + ')';
-      btn.addEventListener('click', () => {
-        closeAddModal();
-        triggerAddBuiltin(b);
-      });
-      row.appendChild(btn);
-    });
-    blk.classList.remove('hidden');
-  } else {
-    blk.classList.add('hidden');
-  }
   $('add-modal').classList.remove('hidden');
 }
 
@@ -1224,7 +1125,6 @@ async function onAddFilePicked(path, name) {
       addFile = { path, name, info: r };
       $('add-staged').className = 'aux-staged ok';
       let desc = (r.source_format || r.kind) + ' · ' + fmtSize(r.file_bytes);
-      if (r.needs_bootshim) desc += t('bootshimNote');
       $('add-staged-result').textContent = t('validPrefix') + desc;
       $('inp-entry-name').value = uniqueSuggestedName(r.suggested_name || 'UEFI');
       setAddIcon(r.suggested_icon || 'uefi');
@@ -1301,13 +1201,11 @@ async function onUpgradeFilePicked(path, fileName) {
   $('upgrade-modal').classList.remove('hidden');
 
   try {
-    const hint = ['windows', 'linux', 'macos'].includes(upgTarget.icon) ? upgTarget.icon : '';
-    const r = hint ? await execAction('inspect-uefi', path, hint) : await execAction('inspect-uefi', path);
+    const r = await execAction('inspect-uefi', path);
     if (r && r.valid) {
       upgTarget.info = r;
       $('upg-staged').className = 'aux-staged ok';
       let desc = (r.source_format || r.kind) + ' · ' + fmtSize(r.file_bytes);
-      if (r.needs_bootshim) desc += t('bootshimNote');
       $('upg-staged-result').textContent = t('validPrefix') + desc;
       renderDirectOptions('upg', r, r.source_format === 'auxos_img');
       $('upg-controls').classList.remove('hidden');
@@ -1319,21 +1217,6 @@ async function onUpgradeFilePicked(path, fileName) {
     $('upg-staged').className = 'aux-staged err';
     $('upg-staged-result').textContent = t('invalidPrefix') + (e.message || t('failed'));
   }
-}
-
-function triggerResetEntry(entry) {
-  if (curStatus && !curStatus.wrapped) {
-    runStagedOp('reset-entry', [String(entry.id)], t('stagedResetOk'));
-    return;
-  }
-  openConfirm(fmt('resetTitle', { name: entry.name }), t('resetBody'), async () => {
-    await runBootOp({
-      title: t('progOpReset') + ' · ' + entry.name,
-      okMsg: t('resetOk'),
-      action: 'reset-entry',
-      args: [String(entry.id)],
-    });
-  });
 }
 
 function triggerRemoveEntry(entry) {
