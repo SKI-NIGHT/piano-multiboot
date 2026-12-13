@@ -32,78 +32,124 @@
       </div>
     </header>
 
+    <!-- Primary 2-Page Segmented Navigation -->
+    <nav class="nav-tabs" role="tablist" aria-label="Pages">
+      <button id="tab-boot" class="nav-tab active" type="button" role="tab" aria-selected="true" aria-controls="page-boot">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>
+        </svg>
+        <span data-i18n="navBoot">启动选择</span>
+      </button>
+      <button id="tab-entries" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="page-entries">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="5" rx="1.5"/><rect x="3" y="10.5" width="18" height="5" rx="1.5"/><rect x="3" y="17" width="18" height="3.5" rx="1.5"/>
+        </svg>
+        <span data-i18n="navEntries">条目管理</span>
+        <span id="tab-entries-badge" class="nav-badge hidden">-</span>
+      </button>
+    </nav>
+
     <div id="toast" class="toast hidden" role="status"></div>
 
-    <!-- Compact Status & 96 MiB Capacity Card -->
-    <section class="card status-card">
-      <div id="top-loader" class="top-loader hidden" aria-hidden="true"><div class="top-loader-bar"></div></div>
-      <div class="status-main">
-        <span id="status-dot" class="dot warn"></span>
-        <span id="status-headline" class="status-title" data-i18n="reading">正在读取状态…</span>
-        <span id="status-sync-lbl" class="sync-lbl hidden" data-i18n="deepChecking">校验双槽位…</span>
-      </div>
-      <div class="chips" id="status-chips">
-        <span class="chip" id="chip-slot">-</span>
-        <span class="chip" id="chip-route">-</span>
-        <span class="chip" id="chip-count">-</span>
-      </div>
-      <div id="cap-wrap" class="cap-wrap hidden">
-        <div class="cap-head">
-          <span data-i18n="bootCapLbl">BOOT 分区空间 (96 MB)</span>
-          <span id="cap-text">-</span>
-        </div>
-        <div class="cap-track"><div id="cap-fill" class="cap-fill" style="width:0%"></div></div>
-      </div>
-    </section>
-
-    <!-- Dynamic OTA / Migration Card (ONLY visible when needed) -->
+    <!-- Dynamic OTA / Install / Migration Card (shared across both pages when needed) -->
     <section id="ota-card" class="card ota-card hidden">
       <div class="ota-row">
         <div class="ota-copy">
           <strong id="ota-title"></strong>
           <p id="ota-desc"></p>
         </div>
-        <button id="btn-ota-action" class="btn primary sm hidden" type="button"></button>
-        <button id="btn-ota-restore" class="btn sm hidden" type="button"></button>
-      </div>
-    </section>
-
-    <!-- Section 1: Dynamic Boot Mode Selector -->
-    <section class="card" id="sec-boot">
-      <div class="sec-head">
-        <h2 data-i18n="bootTitle">开机方式</h2>
-      </div>
-      <div id="mode-grid" class="mode-grid" role="radiogroup"></div>
-      <div class="action-bar">
-        <button id="btn-save" class="btn ghost" type="button" data-i18n="saveOnly">保存</button>
-        <button id="btn-reboot" class="btn primary" type="button" data-i18n="saveReboot">保存并重启</button>
-      </div>
-    </section>
-
-    <!-- Section 2: Unified OS Entries & UEFI Management -->
-    <section class="card" id="sec-entries">
-      <div class="sec-head">
-        <div>
-          <h2 data-i18n="entriesTitle">系统条目与 UEFI 管理</h2>
-          <p class="sec-sub" id="entries-sub" data-i18n="entriesSub">增删条目、瞬时显示/隐藏、统一升级任意 UEFI / AuxOS</p>
+        <div class="ota-acts">
+          <button id="btn-ota-action" class="btn primary sm hidden" type="button"></button>
+          <button id="btn-ota-restore" class="btn ghost sm hidden" type="button"></button>
         </div>
-        <button id="btn-add-entry" class="btn soft sm" type="button" data-i18n="addEntryBtn">+ 新增</button>
       </div>
-      <div id="entries-list" class="entries-list"></div>
     </section>
 
-    <!-- Section 3: Minimal Restore Action -->
-    <section class="card danger-card hidden" id="sec-restore">
-      <button id="btn-restore" class="danger-row" type="button">
-        <div>
-          <strong data-i18n="restoreBtn">还原原厂 BOOT</strong>
-          <span data-i18n="restoreDesc">恢复未修改的官方启动引导</span>
+    <!-- ======================================================================
+         PAGE 1 (Default): Boot Entry Selection
+         ====================================================================== -->
+    <div id="page-boot" class="page-panel" role="tabpanel" aria-labelledby="tab-boot">
+      <!-- Compact Status Strip -->
+      <section class="card status-card">
+        <div id="top-loader" class="top-loader hidden" aria-hidden="true"><div class="top-loader-bar"></div></div>
+        <div class="status-main">
+          <span id="status-dot" class="dot warn"></span>
+          <span id="status-headline" class="status-title" data-i18n="reading">正在读取状态…</span>
+          <span id="status-sync-lbl" class="sync-lbl hidden" data-i18n="deepChecking">校验双槽位…</span>
         </div>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <polyline points="9 18 15 12 9 6"/>
-        </svg>
-      </button>
-    </section>
+        <div class="chips" id="status-chips">
+          <span class="chip" id="chip-slot">-</span>
+          <span class="chip" id="chip-route">-</span>
+          <span class="chip" id="chip-count">-</span>
+        </div>
+      </section>
+
+      <!-- Default Boot Mode / Entry Selector -->
+      <section class="card" id="sec-boot">
+        <div class="sec-head">
+          <div>
+            <h2 data-i18n="bootTitle">默认启动条目</h2>
+            <p class="sec-sub" data-i18n="bootSub">选择下次开机的默认引导方式（开机按住音量键可强制唤出选单）</p>
+          </div>
+          <button id="btn-goto-entries" class="text-btn" type="button" data-i18n="gotoEntries">管理条目 ›</button>
+        </div>
+        <div id="mode-grid" class="mode-grid" role="radiogroup"></div>
+        <div class="action-bar" id="boot-action-bar">
+          <button id="btn-save" class="btn ghost" type="button" data-i18n="saveOnly">保存</button>
+          <button id="btn-reboot" class="btn primary" type="button" data-i18n="saveReboot">保存并重启</button>
+        </div>
+      </section>
+    </div>
+
+    <!-- ======================================================================
+         PAGE 2: OS Entries, Capacity & BOOT Maintenance
+         ====================================================================== -->
+    <div id="page-entries" class="page-panel hidden" role="tabpanel" aria-labelledby="tab-entries">
+      <!-- 96 MiB BOOT Capacity Overview Card -->
+      <section class="card cap-card" id="sec-capacity">
+        <div id="top-loader-entries" class="top-loader hidden" aria-hidden="true"><div class="top-loader-bar"></div></div>
+        <div class="cap-card-head">
+          <span class="cap-card-title" data-i18n="bootCapLbl">BOOT 分区空间 (96 MB)</span>
+          <div class="cap-chips">
+            <span class="chip" id="cap-slot">-</span>
+            <span class="chip" id="cap-count">-</span>
+          </div>
+        </div>
+        <div id="cap-wrap" class="cap-wrap hidden">
+          <div class="cap-head">
+            <span id="cap-text">-</span>
+            <span id="cap-pct">-</span>
+          </div>
+          <div class="cap-track"><div id="cap-fill" class="cap-fill" style="width:0%"></div></div>
+        </div>
+        <p id="cap-unwrapped-note" class="cap-note hidden"></p>
+      </section>
+
+      <!-- Unified OS Entries & UEFI Management -->
+      <section class="card" id="sec-entries">
+        <div class="sec-head">
+          <div>
+            <h2 data-i18n="entriesTitle">系统条目与 UEFI 管理</h2>
+            <p class="sec-sub" id="entries-sub" data-i18n="entriesSub">增删条目、瞬时显示/隐藏、统一升级任意 UEFI / AuxOS</p>
+          </div>
+          <button id="btn-add-entry" class="btn soft sm" type="button" data-i18n="addEntryBtn">+ 新增</button>
+        </div>
+        <div id="entries-list" class="entries-list"></div>
+      </section>
+
+      <!-- Minimal Restore Action (isolated on Management page) -->
+      <section class="card danger-card hidden" id="sec-restore">
+        <button id="btn-restore" class="danger-row" type="button">
+          <div>
+            <strong data-i18n="restoreBtn">还原原厂 BOOT</strong>
+            <span data-i18n="restoreDesc">恢复未修改的官方启动引导</span>
+          </div>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="9 18 15 12 9 6"/>
+          </svg>
+        </button>
+      </section>
+    </div>
   </main>
 
   <!-- Add OS / UEFI Entry Modal -->
@@ -171,14 +217,14 @@
         <p id="upg-staged-result" class="staged-result"></p>
         <div id="upg-controls" class="staged-controls hidden">
           <div class="form-row hidden" id="upg-row-dw">
-              <label class="switch-row">
-                <input id="upg-chk-dw" type="checkbox" checked>
-                <span data-i18n="directWinOpt">自动启动 Windows</span>
-              </label>
-              <label class="form-lbl" for="upg-dw-seconds" data-i18n="directWinSeconds">AuxiliaryOS 菜单显示秒数</label>
-              <input id="upg-dw-seconds" class="text-input" type="number" inputmode="numeric" min="0" max="60" step="1" value="3">
-              <span class="form-hint" data-i18n="directWinHint">0 秒隐藏菜单。关闭直启后保留 AuxiliaryOS 原有菜单。</span>
-            </div>
+            <label class="switch-row">
+              <input id="upg-chk-dw" type="checkbox" checked>
+              <span data-i18n="directWinOpt">自动启动 Windows</span>
+            </label>
+            <label class="form-lbl" for="upg-dw-seconds" data-i18n="directWinSeconds">AuxiliaryOS 菜单显示秒数</label>
+            <input id="upg-dw-seconds" class="text-input" type="number" inputmode="numeric" min="0" max="60" step="1" value="3">
+            <span class="form-hint" data-i18n="directWinHint">0 秒隐藏菜单。关闭直启后保留 AuxiliaryOS 原有菜单。</span>
+          </div>
           <button id="btn-confirm-upg" class="btn primary full" type="button" data-i18n="applyUpgBtn">应用升级</button>
         </div>
       </div>

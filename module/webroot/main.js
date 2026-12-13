@@ -8,8 +8,15 @@ const I18N = {
     reading: '正在读取状态…',
     deepChecking: '后台校验 OTA / 完整性…',
     slotPrefix: '槽位 ',
+    navBoot: '启动选择',
+    navEntries: '条目管理',
     bootCapLbl: 'BOOT 分区空间 (96 MB)',
-    bootTitle: '开机方式',
+    bootTitle: '默认启动条目',
+    bootSub: '选择下次开机的默认引导方式（开机按住音量键可强制唤出选单）',
+    gotoEntries: '管理条目 ›',
+    gotoEntriesImport: '前往条目管理导入镜像',
+    capStagedNote: '尚未写入 BOOT · 待安装队列已选 {count} 项（约 {size}），点击上方「立即安装」即可生效',
+    capEmptyNote: '尚未安装多系统引导 · 点击下方「+ 新增」导入首个 UEFI / 系统镜像',
     optMenu: '多系统选单',
     optMenuDesc: '5 秒自动进 Android · 按住音量键显示全部条目',
     directPrefix: '直进 ',
@@ -96,9 +103,10 @@ const I18N = {
     otaPostDesc: '一键重新安装多系统引导',
     otaPostBtn: '一键恢复',
     otaNotInstTitle: '尚未安装多系统引导',
-    otaNotInstDesc: '可在下方导入 UEFI / 系统镜像，确认后一键写入槽位 {slot}',
-    otaNotInstEmptyDesc: '请先在下方至少导入一个 UEFI / 系统镜像条目后再安装',
+    otaNotInstDesc: '已在「条目管理」暂存镜像，确认后一键写入槽位 {slot}',
+    otaNotInstEmptyDesc: '请先在「条目管理」导入至少一个 UEFI / 系统镜像后再安装',
     otaNotInstBtn: '立即安装',
+    otaGoImportBtn: '去导入条目',
     otaMigTitle: '可一键无损升级为 MultiBoot v2',
     otaMigDesc: '已校验原厂内核，升级将自动保留并导入原 SunUEFI 中的 LINUX 条目（可同时合并下方已暂存条目）',
     otaMigBtn: '立即升级',
@@ -162,8 +170,15 @@ const I18N = {
     reading: 'Loading…',
     deepChecking: 'Checking OTA & integrity…',
     slotPrefix: 'Slot ',
+    navBoot: 'Boot',
+    navEntries: 'Entries',
     bootCapLbl: 'BOOT Partition Space (96 MB)',
-    bootTitle: 'Boot Mode',
+    bootTitle: 'Default Boot Entry',
+    bootSub: 'Choose default boot behavior (hold a volume key at boot to force menu)',
+    gotoEntries: 'Manage ›',
+    gotoEntriesImport: 'Go to Entries to Import',
+    capStagedNote: 'Not flashed yet · {count} staged ({size}). Tap Install Now above to write BOOT.',
+    capEmptyNote: 'MultiBoot not installed yet · Tap "+ Add" below to import your first UEFI / OS image.',
     optMenu: 'Multi-Boot Menu',
     optMenuDesc: 'Auto Android in 5s · Hold Volume key to reveal all',
     directPrefix: 'Direct ',
@@ -250,9 +265,10 @@ const I18N = {
     otaPostDesc: 'Restore MultiBoot in one tap',
     otaPostBtn: 'Restore Now',
     otaNotInstTitle: 'MultiBoot Not Installed Yet',
-    otaNotInstDesc: 'Import UEFI / OS images below, then install to slot {slot}',
-    otaNotInstEmptyDesc: 'Select or add at least one UEFI entry below before installing',
+    otaNotInstDesc: 'Staged entries ready — install MultiBoot v2 to slot {slot}',
+    otaNotInstEmptyDesc: 'Import at least one UEFI / OS image on the Entries page before installing',
     otaNotInstBtn: 'Install Now',
+    otaGoImportBtn: 'Go to Entries',
     otaMigTitle: 'Ready to Upgrade to MultiBoot v2',
     otaMigDesc: 'Stock kernel verified; upgrading automatically preserves and imports the SunUEFI LINUX entry (merging any staged entries)',
     otaMigBtn: 'Upgrade Now',
@@ -335,6 +351,7 @@ const ICON_ACCENT = { android: '3DDC84', windows: '38BDF8', linux: 'F59E0B', mac
 const KIND_LABEL = { android: 'GKI', auxos: 'AUXOS', uefi_sunuefi: 'SUNUEFI', uefi_raw: 'UEFI' };
 
 let lang = (navigator.language || '').toLowerCase().startsWith('en') ? 'en' : 'zh';
+let activePage = 'boot'; /* 'boot' (default) | 'entries' */
 let cbCounter = 0;
 let curStatus = null;
 let selectedTarget = 'menu'; /* 'menu' or 'entry:0'..'entry:5' */
@@ -417,6 +434,18 @@ function setBusy(v) {
   renderState();
 }
 
+function switchPage(page) {
+  activePage = (page === 'entries') ? 'entries' : 'boot';
+  const isBoot = activePage === 'boot';
+  $('page-boot').classList.toggle('hidden', !isBoot);
+  $('page-entries').classList.toggle('hidden', isBoot);
+  $('tab-boot').classList.toggle('active', isBoot);
+  $('tab-boot').setAttribute('aria-selected', isBoot ? 'true' : 'false');
+  $('tab-entries').classList.toggle('active', !isBoot);
+  $('tab-entries').setAttribute('aria-selected', !isBoot ? 'true' : 'false');
+  renderState();
+}
+
 function applyI18n() {
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
   $('btn-lang').textContent = lang === 'zh' ? 'EN' : '中文';
@@ -472,19 +501,33 @@ function renderBootModes(st) {
   const grid = $('mode-grid');
   grid.innerHTML = '';
   const live = installedEntries(st);
+  const actionBar = $('boot-action-bar');
 
   /* Boot mode list is strictly bound to entries actually installed in BOOT */
   if (!st || !st.wrapped || live.length === 0) {
+    if (actionBar) actionBar.classList.add('hidden');
     const empty = document.createElement('div');
     empty.className = 'mode-empty';
     empty.innerHTML =
+      '<div class="mode-empty-top">' +
       '<div class="tile-icon and-ic" aria-hidden="true">' + ICON_SVG.android + '</div>' +
-      '<div class="tile-copy"><strong></strong><span></span></div>';
+      '<div class="tile-copy"><strong></strong><span class="tile-desc"></span></div>' +
+      '</div>';
     empty.querySelector('strong').textContent = t('bootEmptyTitle');
-    empty.querySelector('span').textContent = t('bootEmptyDesc');
+    empty.querySelector('.tile-desc').textContent = t('bootEmptyDesc');
+    if (st && !st.wrapped) {
+      const goBtn = document.createElement('button');
+      goBtn.type = 'button';
+      goBtn.className = 'btn soft full';
+      goBtn.textContent = t('gotoEntriesImport');
+      goBtn.addEventListener('click', () => switchPage('entries'));
+      empty.appendChild(goBtn);
+    }
     grid.appendChild(empty);
     return;
   }
+
+  if (actionBar) actionBar.classList.remove('hidden');
 
   /* Ensure selectedTarget still exists in live BOOT entries */
   if (selectedTarget !== 'menu' && !live.some((e) => ('entry:' + e.id) === selectedTarget)) {
@@ -493,7 +536,7 @@ function renderBootModes(st) {
 
   const disabled = busy || !st.wrapped;
 
-  const makeTile = (targetKey, iconKey, title, desc) => {
+  const makeTile = (targetKey, iconKey, title, desc, isHidden) => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'mode-tile';
@@ -505,10 +548,16 @@ function renderBootModes(st) {
     const cls = ICON_CLS[iconKey] || 'uefi-ic';
     btn.innerHTML =
       '<div class="tile-icon ' + cls + '" aria-hidden="true">' + ic + '</div>' +
-      '<div class="tile-copy"><strong></strong><span></span></div>' +
+      '<div class="tile-copy"><div class="tile-title-row"><strong></strong></div><span class="tile-desc"></span></div>' +
       '<span class="radio-dot"></span>';
     btn.querySelector('strong').textContent = title;
-    btn.querySelector('span').textContent = desc;
+    if (isHidden) {
+      const hb = document.createElement('span');
+      hb.className = 'badge warn';
+      hb.textContent = t('hiddenTag');
+      btn.querySelector('.tile-title-row').appendChild(hb);
+    }
+    btn.querySelector('.tile-desc').textContent = desc;
     btn.addEventListener('click', () => {
       if (btn.disabled) return;
       selectedTarget = targetKey;
@@ -517,11 +566,11 @@ function renderBootModes(st) {
     return btn;
   };
 
-  grid.appendChild(makeTile('menu', 'menu', t('optMenu'), t('optMenuDesc')));
+  grid.appendChild(makeTile('menu', 'menu', t('optMenu'), t('optMenuDesc'), false));
   live.forEach((e) => {
     const tKey = 'entry:' + e.id;
     const desc = e.hidden ? t('directHiddenDesc') : t('directDesc');
-    grid.appendChild(makeTile(tKey, e.icon, t('directPrefix') + e.name, desc));
+    grid.appendChild(makeTile(tKey, e.icon, t('directPrefix') + e.name, desc, !!e.hidden));
   });
 }
 
@@ -671,7 +720,9 @@ function renderState() {
     dot.className = 'dot warn'; head.textContent = t('stStock');
   }
 
-  $('chip-slot').textContent = st ? (t('slotPrefix') + st.slot) : '-';
+  const slotTxt = st ? (t('slotPrefix') + st.slot) : '-';
+  $('chip-slot').textContent = slotTxt;
+  $('cap-slot').textContent = slotTxt;
   let routeTxt = '-';
   if (st) {
     if (!st.wrapped) routeTxt = t('routeNone');
@@ -679,15 +730,29 @@ function renderState() {
     else routeTxt = t('directPrefix') + String(st.target_name || '').toUpperCase();
   }
   $('chip-route').textContent = routeTxt;
+  const tabBadge = $('tab-entries-badge');
+  let countTxt = '-';
   if (!st) {
-    $('chip-count').textContent = '-';
+    countTxt = '-';
+    tabBadge.classList.add('hidden');
   } else if (st.wrapped) {
-    $('chip-count').textContent = installedEntries(st).length + ' / 6 OS';
+    const n = installedEntries(st).length;
+    countTxt = n + ' / 6 OS';
+    tabBadge.textContent = n + '/6';
+    tabBadge.classList.remove('hidden');
   } else {
-    $('chip-count').textContent = cfgEntries.length > 0
+    countTxt = cfgEntries.length > 0
       ? fmt('chipStagedCount', { n: cfgEntries.length })
       : t('chipStagedEmpty');
+    if (cfgEntries.length > 0) {
+      tabBadge.textContent = String(cfgEntries.length);
+      tabBadge.classList.remove('hidden');
+    } else {
+      tabBadge.classList.add('hidden');
+    }
   }
+  $('chip-count').textContent = countTxt;
+  $('cap-count').textContent = countTxt;
 
   /* Dynamic subtitle for Entries section (staging vs live installed) */
   const subEl = $('entries-sub');
@@ -699,20 +764,31 @@ function renderState() {
     subEl.textContent = t('entriesSub');
   }
 
-  /* 96 MiB Capacity Bar */
+  /* 96 MiB Capacity Bar (Entries management page) */
   const capWrap = $('cap-wrap');
+  const capNote = $('cap-unwrapped-note');
   if (st && st.wrapped && st.boot_max_bytes > 0) {
     const used = Number(st.boot_used_bytes || 0);
     const maxB = Number(st.boot_max_bytes || 100663296);
     const free = Math.max(0, maxB - used);
     const pct = Math.min(100, Math.round((used / maxB) * 100));
     $('cap-text').textContent = fmtSize(used) + ' / ' + fmtSize(maxB) + ' (' + fmtSize(free) + ' free)';
+    $('cap-pct').textContent = pct + '%';
     const fill = $('cap-fill');
     fill.style.width = pct + '%';
     fill.className = 'cap-fill' + (pct >= 88 ? ' warn' : '');
     capWrap.classList.remove('hidden');
+    capNote.classList.add('hidden');
   } else {
     capWrap.classList.add('hidden');
+    if (st && !st.wrapped) {
+      capNote.textContent = cfgEntries.length > 0
+        ? fmt('capStagedNote', { count: cfgEntries.length, size: fmtSize(cfgBytes) })
+        : t('capEmptyNote');
+      capNote.classList.remove('hidden');
+    } else {
+      capNote.classList.add('hidden');
+    }
   }
 
   /* Dynamic OTA / Install / Migration / Component Update Card */
@@ -754,18 +830,32 @@ function renderState() {
       otaDesc.textContent = cfgEntries.length > 0
         ? fmt('otaNotInstDesc', { slot: st.slot || '' })
         : t('otaNotInstEmptyDesc');
-      otaBtn.textContent = t('otaNotInstBtn');
-      otaBtn.classList.remove('hidden');
-      pendingOtaFn = triggerInstallActive;
-      otaNeedsSelection = cfgEntries.length === 0;
+      if (cfgEntries.length === 0 && activePage === 'boot') {
+        otaBtn.textContent = t('otaGoImportBtn');
+        otaBtn.classList.remove('hidden');
+        pendingOtaFn = () => switchPage('entries');
+        otaNeedsSelection = false;
+      } else {
+        otaBtn.textContent = t('otaNotInstBtn');
+        otaBtn.classList.remove('hidden');
+        pendingOtaFn = triggerInstallActive;
+        otaNeedsSelection = cfgEntries.length === 0;
+      }
     } else if (otaState === 'post_reboot_ota') {
       otaCard.className = 'card ota-card';
       otaTitle.textContent = t('otaPostTitle');
       otaDesc.textContent = cfgEntries.length > 0 ? t('otaPostDesc') : t('otaNotInstEmptyDesc');
-      otaBtn.textContent = t('otaPostBtn');
-      otaBtn.classList.remove('hidden');
-      pendingOtaFn = triggerInstallActive;
-      otaNeedsSelection = cfgEntries.length === 0;
+      if (cfgEntries.length === 0 && activePage === 'boot') {
+        otaBtn.textContent = t('otaGoImportBtn');
+        otaBtn.classList.remove('hidden');
+        pendingOtaFn = () => switchPage('entries');
+        otaNeedsSelection = false;
+      } else {
+        otaBtn.textContent = t('otaPostBtn');
+        otaBtn.classList.remove('hidden');
+        pendingOtaFn = triggerInstallActive;
+        otaNeedsSelection = cfgEntries.length === 0;
+      }
     } else if (otaState === 'migrate_multiboot') {
       otaCard.className = 'card ota-card';
       otaTitle.textContent = t('otaMigTitle');
@@ -798,8 +888,13 @@ function renderState() {
   $('btn-add-entry').disabled = !canMutateEntries || entries.length >= 6;
   $('btn-refresh').disabled = busy || deepLoading;
   $('top-loader').classList.toggle('hidden', !(busy || deepLoading));
+  $('top-loader-entries').classList.toggle('hidden', !(busy || deepLoading));
   $('status-sync-lbl').classList.toggle('hidden', !deepLoading);
-  otaBtn.disabled = busy || otaNeedsSelection || (pendingOtaFn === triggerInstallInactive ? !canInact : !canWrite);
+  const otaNavOnly = cfgEntries.length === 0 && activePage === 'boot' &&
+    (otaState === 'not_installed' || otaState === 'post_reboot_ota');
+  otaBtn.disabled = otaNavOnly
+    ? busy
+    : (busy || otaNeedsSelection || (pendingOtaFn === triggerInstallInactive ? !canInact : !canWrite));
   otaRestoreBtn.disabled = !canInact;
   $('sec-restore').classList.toggle('hidden', !(st && st.wrapped));
   $('btn-restore').disabled = !canWrite;
@@ -1448,6 +1543,9 @@ document.addEventListener('click', (e) => {
 }, true);
 
 document.addEventListener('DOMContentLoaded', () => {
+  $('tab-boot').addEventListener('click', () => switchPage('boot'));
+  $('tab-entries').addEventListener('click', () => switchPage('entries'));
+  $('btn-goto-entries').addEventListener('click', () => switchPage('entries'));
   $('btn-lang').addEventListener('click', () => { lang = lang === 'zh' ? 'en' : 'zh'; applyI18n(); });
   $('btn-refresh').addEventListener('click', () => { showToast(''); refresh(); });
 
