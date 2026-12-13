@@ -111,7 +111,7 @@ jobs:
             echo "Release tag must match module/module.prop (v$MOD_VER)." >&2
             exit 1
           fi
-          DIST_DIR=build/release-dist bash tools/package_release.sh
+          DIST_DIR=build/release-dist PIANO_GITHUB_REPO="${GITHUB_REPOSITORY}" bash tools/package_release.sh
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "rel_ver=${MOD_VER}" >> "$GITHUB_OUTPUT"
           echo "build_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

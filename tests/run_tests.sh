@@ -350,6 +350,7 @@ with zipfile.ZipFile(lite) as z:
             assert b"\r\n" not in data, n
     assert b"getevent" not in files["customize.sh"] + files["common.sh"]
     assert b"version=2.0.0" in files["module.prop"]
+    assert b"updateJson=https://github.com/SKI-NIGHT/piano-multiboot/releases/latest/download/update.json" in files["module.prop"]
     check(files, "payload/")
 with zipfile.ZipFile(pc) as z:
     files = {n: z.read(n) for n in z.namelist()}
@@ -362,7 +363,12 @@ with tarfile.open(cli) as t:
 sums = (dist / "SHA256SUMS.txt").read_text().split("\n")
 for p in (lite, pc, cli):
     assert any(hashlib.sha256(p.read_bytes()).hexdigest() in l and p.name in l for l in sums), p.name
-print("Release artifacts verified:", ", ".join(p.name for p in (lite, pc, cli)))
+ver_code = int(next(l.split("=", 1)[1].strip() for l in (root / "module/module.prop").read_text().splitlines() if l.startswith("versionCode=")))
+upd = json.loads((dist / "update.json").read_text(encoding="utf-8"))
+assert upd["version"] == ver and upd["versionCode"] == ver_code, upd
+assert upd["zipUrl"].endswith(f"/releases/download/v{ver}/Piano-MultiBoot-Lite-v{ver}.zip"), upd
+assert upd["changelog"].endswith(f"/v{ver}/CHANGELOG.md"), upd
+print("Release artifacts verified:", ", ".join(p.name for p in (lite, pc, cli, dist / "update.json")))
 PY
 echo "Stage 10 PASSED"
 

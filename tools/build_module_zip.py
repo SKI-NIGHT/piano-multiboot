@@ -41,18 +41,23 @@ MODULE_DESC = (
 )
 
 
-def read_module_version() -> tuple[str, str]:
-    ver, code = "0.0.0", "0"
+def read_module_meta() -> tuple[str, str, str]:
+    ver, code, update_json = "0.0.0", "0", ""
     for line in (MOD / "module.prop").read_text(encoding="utf-8").splitlines():
         if line.startswith("version="):
             ver = line.split("=", 1)[1].strip()
         elif line.startswith("versionCode="):
             code = line.split("=", 1)[1].strip()
-    return ver, code
+        elif line.startswith("updateJson="):
+            update_json = line.split("=", 1)[1].strip()
+    repo = os.environ.get("PIANO_GITHUB_REPO", "").strip()
+    if repo:
+        update_json = f"https://github.com/{repo}/releases/latest/download/update.json"
+    return ver, code, update_json
 
 
 def render_module_prop() -> bytes:
-    ver, code = read_module_version()
+    ver, code, update_json = read_module_meta()
     lines = [
         "id=piano_multiboot",
         f"name={MODULE_NAME}",
@@ -61,6 +66,8 @@ def render_module_prop() -> bytes:
         "author=PianoWoa",
         f"description={MODULE_DESC}",
     ]
+    if update_json:
+        lines.append(f"updateJson={update_json}")
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
@@ -115,7 +122,7 @@ def stage_payload() -> Path:
 
 
 def main() -> int:
-    ver, _ = read_module_version()
+    ver, _, _ = read_module_meta()
     payload = stage_payload()
     out_zip = OUT / f"Piano-MultiBoot-Lite-v{ver}.zip"
     if out_zip.exists():
