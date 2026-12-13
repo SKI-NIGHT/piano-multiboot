@@ -94,7 +94,7 @@ jobs:
           PY
           bash tests/run_tests.sh
 
-      - name: Package Release Artifacts (Lite Module + ARM64 CLI + PC Offline Bundle)
+      - name: Package Release Artifacts (Lite Module + PC Offline Bundle)
         id: pkg
         env:
           MANUAL_RELEASE_TAG: ${{ inputs.release_tag }}
@@ -162,9 +162,8 @@ jobs:
               section,
               "",
               "### 发布产物说明",
-              f"- **`Piano-MultiBoot-Lite-v{ver}.zip`**：Magisk / KernelSU / SukiSU 引导助手模块（含源码构建的 Selector、静态 ARM64 工具及从固定 SunUEFI 提交校验转换的 WN8030 原厂 MCU 固件，不含第三方 OS 载荷；安装后在 WebUI 导入 `.uefi` / SunUEFI 官方 boot.img / AuxiliaryOS `.img` / 自带 BootShim 的 UEFI 镜像）。",
-              f"- **`piano-multiboot-offline-pc-v{ver}.zip`**：PC 端纯 Python 离线管理工具包（含 `piano_multiboot_offline.py`、`selector.bin`、`pogo_fw.lz4`、`policy.json` 与 Linux x86_64 C CLI，仅文件输入/输出，零设备读写）。",
-              f"- **`piano-multiboot-cli-arm64-v{ver}.tar.gz`**：Android ARM64 静态二进制（`piano-multiboot-repack` / `piano-multiboot-request`）、`selector.bin`、`pogo_fw.lz4` 与 `policy.json`。",
+              f"- **`Piano-MultiBoot-Lite-v{ver}.zip`**：Magisk / KernelSU / SukiSU 引导助手模块（内置 Selector、静态 ARM64 工具及 WN8030 原厂键盘固件，不含第三方 OS 载荷；安装后在 WebUI 导入 `.uefi` / SunUEFI / AuxiliaryOS / 自带 BootShim 的 UEFI 镜像）。",
+              f"- **`piano-multiboot-offline-pc-v{ver}.zip`**：跨平台 PC 纯 Python 离线管理工具包（含 `piano_multiboot_offline.py`、`selector.bin`、`pogo_fw.lz4`、`policy.json`，零设备读写）。",
               "",
               "### SHA-256 校验和",
               "```text",

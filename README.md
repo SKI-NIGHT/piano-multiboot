@@ -59,8 +59,7 @@ flowchart LR
 | 文件 | 说明 |
 | --- | --- |
 | **`Piano-MultiBoot-Lite-v2.0.0.zip`** | Android 模块（内置 Selector、静态 ARM64 工具与 WN8030 键盘固件，不含第三方系统镜像）。 |
-| **`piano-multiboot-offline-pc-v2.0.0.zip`** | PC 端纯 Python 离线工具包（含 `payload/` 与 Linux x86_64 C CLI）。 |
-| **`piano-multiboot-cli-arm64-v2.0.0.tar.gz`** | Android ARM64 静态 CLI 与 `payload/`。 |
+| **`piano-multiboot-offline-pc-v2.0.0.zip`** | 跨平台 PC 纯 Python 离线工具包（含 `piano_multiboot_offline.py` 与 `payload/`）。 |
 | `SHA256SUMS.txt` / `update.json` | 校验和与管理器自动更新元数据。 |
 
 **安装步骤：**

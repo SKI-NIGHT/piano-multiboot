@@ -17,6 +17,7 @@ Subcommands:
   remove           Remove a secondary entry (1..5) and reclaim BOOT space
   upgrade          Replace an existing entry's UEFI/AuxOS payload in place
   rename           Change an existing secondary entry's name/icon/accent
+  windows-direct   Configure AuxiliaryOS Windows direct-boot policy in place
   switch           Update PIANO-NEXTv1 v2 target and/or menu HiddenMask (8 KiB)
   restore          Losslessly reconstruct exact 96 MiB stock Android boot.img
   inspect-uefi     Inspect a .uefi / SunUEFI boot.img / AuxiliaryOS .img / BootShim UEFI file
@@ -817,7 +818,9 @@ def rewrite_aux_autoboot(initrd: bytes, seconds: int) -> bytes:
         nxt = align_to(data_off + size, 4)
         if namesize < 1 or nxt > len(initrd) or initrd[name_end - 1] != 0:
             raise OfflineToolError("Invalid AuxiliaryOS initramfs CPIO entry.")
-        name = initrd[pos + 110 : name_end - 1].decode("utf8", "replace").removeprefix("./")
+        name = initrd[pos + 110 : name_end - 1].decode("utf8", "replace")
+        if name.startswith("./"):
+            name = name[2:]
         if name == "TRAILER!!!":
             if any(initrd[nxt:]):
                 raise OfflineToolError("Additional data after the AuxiliaryOS initramfs CPIO archive.")
@@ -1944,7 +1947,10 @@ def load_payload_asset(pdir: Path, filename: str, size_key: str, sha_key: str) -
 
 
 def load_payload_pogo(pdir: Path) -> bytes:
-    return load_payload_asset(pdir, "pogo_fw.lz4", "pogo_fw_bytes", "pogo_fw_sha256")
+    data = load_payload_asset(pdir, "pogo_fw.lz4", "pogo_fw_bytes", "pogo_fw_sha256")
+    if data and not validate_pogo_fw(data):
+        raise OfflineToolError(f"pogo_fw.lz4 in {pdir} failed NANO IC firmware validation.")
+    return data
 
 
 def load_selector_core_from_dir(pdir: Path) -> SelectorCore:
@@ -2484,7 +2490,13 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         if old.hdr.kind != KIND_AUXOS:
             raise OfflineToolError("Choose an AuxiliaryOS entry.")
         blob, _ = build_uefi_container(
-            old.data, direct_windows=bool(args.direct_windows), windows_menu_seconds=args.windows_menu_seconds)
+            old.data,
+            opt_name=old.name,
+            opt_icon=ICON_NAMES[old.icon],
+            opt_accent=f"{old.accent:06X}",
+            direct_windows=bool(args.direct_windows),
+            windows_menu_seconds=args.windows_menu_seconds,
+        )
         new_le = LoadedEntry(blob, parse_uefi_pkg(blob), old.name, old.icon, old.accent)
     else:
         new_le = load_entry_from_file(
@@ -2555,7 +2567,12 @@ def cmd_switch(args: argparse.Namespace) -> int:
         raise OfflineToolError("PIANO-NEXTv1 request pages not found in boot image.")
     entries = extract_loaded_entries_from_boot(bytes(data), meta)
     gen = meta.bundle_sha256[:16]
-    seq, target, hmask, active_pg = read_request_pages(bytes(data[req_off : req_off + 2 * PAGE]), gen, meta.entry_count)
+    req_pages = bytes(data[req_off : req_off + 2 * PAGE])
+    p0 = _parse_one_request_page(req_pages[0:PAGE], gen, meta.entry_count)
+    p1 = _parse_one_request_page(req_pages[PAGE : 2 * PAGE], gen, meta.entry_count)
+    seq, target, hmask, active_pg = read_request_pages(req_pages, gen, meta.entry_count)
+    if active_pg < 0:
+        raise OfflineToolError("Both PIANO-NEXTv1 request pages are invalid or conflicting.")
 
     if args.target is not None:
         target = resolve_target_arg(args.target, entries)
@@ -2571,7 +2588,13 @@ def cmd_switch(args: argparse.Namespace) -> int:
     valid_hmask = ((1 << meta.entry_count) - 1) & ~1
     hmask &= valid_hmask
     next_seq = seq + 1
-    next_pg = 0 if active_pg < 0 else (1 - active_pg)
+    # Match C piano-multiboot-request.c page selection (overwrite invalid or lower-seq page, tie -> page 0).
+    if p0 is None:
+        next_pg = 0
+    elif p1 is None:
+        next_pg = 1
+    else:
+        next_pg = 0 if p0[0] <= p1[0] else 1
     new_page = make_request_page_v2(gen, next_seq, target, hmask)
     data[req_off + next_pg * PAGE : req_off + (next_pg + 1) * PAGE] = new_page
     write_file_verified(out, bytes(data))

@@ -314,19 +314,19 @@ print("LF line endings verified.")
 PY
 echo "Stage 9 PASSED"
 
-echo "=== Stage 10: Release packaging (Lite ZIP, ARM64 CLI, PC offline bundle) ==="
+echo "=== Stage 10: Release packaging (Lite ZIP, PC offline bundle, update.json) ==="
 POGO_SRC="$B/pogo_fw.lz4"
 [ -f "$POGO_SRC" ] || POGO_SRC="$F/pogo_fw.lz4"
 POGO_FW="$POGO_SRC" PIANO_STAGE_DIR="$TMP/stage" DIST_DIR="$TMP/dist" bash "$ROOT/tools/package_release.sh" >/dev/null
 python3 - "$TMP/dist" "$POGO_SRC" "$ROOT" <<'PY'
-import hashlib, io, json, sys, tarfile, zipfile
+import hashlib, json, sys, zipfile
 from pathlib import Path
 dist, pogo, root = Path(sys.argv[1]), Path(sys.argv[2]).read_bytes(), Path(sys.argv[3])
 ver = next(l.split("=", 1)[1].strip() for l in (root / "module/module.prop").read_text().splitlines() if l.startswith("version="))
 assert ver == "2.0.0", ver
 lite = dist / f"Piano-MultiBoot-Lite-v{ver}.zip"
 pc = dist / f"piano-multiboot-offline-pc-v{ver}.zip"
-cli = dist / f"piano-multiboot-cli-arm64-v{ver}.tar.gz"
+assert not list(dist.glob("piano-multiboot-cli-arm64-*")), "CLI tarball should not be packaged"
 
 def check(files, prefix):
     pol = json.loads(files[prefix + "policy.json"])
@@ -355,20 +355,17 @@ with zipfile.ZipFile(lite) as z:
 with zipfile.ZipFile(pc) as z:
     files = {n: z.read(n) for n in z.namelist()}
     assert "piano_multiboot_offline.py" in files and "THIRD_PARTY.md" in files
-    check(files, "payload/")
-with tarfile.open(cli) as t:
-    files = {m.name.removeprefix("./"): t.extractfile(m).read() for m in t.getmembers() if m.isfile()}
-    assert "piano-multiboot-repack" in files and "piano-multiboot-request" in files and "THIRD_PARTY.md" in files
+    assert not any(n.startswith("bin-") for n in files), "PC bundle should be pure Python"
     check(files, "payload/")
 sums = (dist / "SHA256SUMS.txt").read_text().split("\n")
-for p in (lite, pc, cli):
+for p in (lite, pc):
     assert any(hashlib.sha256(p.read_bytes()).hexdigest() in l and p.name in l for l in sums), p.name
 ver_code = int(next(l.split("=", 1)[1].strip() for l in (root / "module/module.prop").read_text().splitlines() if l.startswith("versionCode=")))
 upd = json.loads((dist / "update.json").read_text(encoding="utf-8"))
 assert upd["version"] == ver and upd["versionCode"] == ver_code, upd
 assert upd["zipUrl"].endswith(f"/releases/download/v{ver}/Piano-MultiBoot-Lite-v{ver}.zip"), upd
 assert upd["changelog"].endswith(f"/v{ver}/CHANGELOG.md"), upd
-print("Release artifacts verified:", ", ".join(p.name for p in (lite, pc, cli, dist / "update.json")))
+print("Release artifacts verified:", ", ".join(p.name for p in (lite, pc, dist / "update.json")))
 PY
 echo "Stage 10 PASSED"
 

@@ -57,8 +57,7 @@ Download assets from [Releases](https://github.com/SKI-NIGHT/piano-multiboot/rel
 | Asset | Contents |
 | --- | --- |
 | **`Piano-MultiBoot-Lite-v2.0.0.zip`** | Android module (source-built Selector, static ARM64 CLI, WN8030 keyboard firmware; no third-party OS payloads). |
-| **`piano-multiboot-offline-pc-v2.0.0.zip`** | PC pure-Python offline bundle (`payload/` + Linux x86_64 C CLI). |
-| **`piano-multiboot-cli-arm64-v2.0.0.tar.gz`** | Static Android ARM64 CLI + `payload/`. |
+| **`piano-multiboot-offline-pc-v2.0.0.zip`** | Cross-platform PC pure-Python offline bundle (`piano_multiboot_offline.py` + `payload/`). |
 | `SHA256SUMS.txt` / `update.json` | Checksums and manager auto-update metadata. |
 
 1. Flash `Piano-MultiBoot-Lite-v2.0.0.zip` in KernelSU / SukiSU / Magisk (**flashing never modifies `boot`**).
