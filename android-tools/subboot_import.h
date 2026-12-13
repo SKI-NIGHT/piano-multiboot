@@ -32,14 +32,27 @@ static int sb_find_bytes(const uint8_t *hay, size_t hlen, const void *needle, si
   return 0;
 }
 
+/* Exact SUNUEFI-APPv1 blob: 64-byte header + body (len == 64 + body), body SHA-256 verified. */
 static int sb_verify_sunuefi_app(const uint8_t *app, size_t len) {
-  if (len < 64u || memcmp(app, "SUNUEFI-APPv1\0\0", 16)) return 0;
+  if (!app || len < 128u || memcmp(app, "SUNUEFI-APPv1\0\0", 16)) return 0;
   uint32_t ver = sb_le32(app + 16), hsz = sb_le32(app + 20);
   uint64_t body = sb_le64(app + 24);
-  if (ver != 1u || hsz != 64u || 64u + body != len) return 0;
+  /* Overflow-safe: never evaluate 64 + body before bounding body. */
+  if (ver != 1u || hsz != 64u || body < 64u || body > (uint64_t)len - 64u || body != (uint64_t)len - 64u) return 0;
   uint8_t h[32];
   piano_sha256(app + 64u, (size_t)body, h);
   return !memcmp(h, app + 32u, 32u);
+}
+
+/* SUNUEFI-APPv1 stored at the start of a zero-padded region (e.g. a fastboot ramdisk).
+ * Returns the exact APPv1 length (64 + body) or 0 when invalid or the padding is non-zero. */
+static size_t sb_app_in_region(const uint8_t *r, size_t rlen) {
+  if (!r || rlen < 128u || memcmp(r, "SUNUEFI-APPv1\0\0", 16)) return 0;
+  uint64_t body = sb_le64(r + 24);
+  if (body < 64u || body > (uint64_t)rlen - 64u) return 0;
+  size_t n = (size_t)(64u + body);
+  for (size_t i = n; i < rlen; ++i) if (r[i]) return 0;
+  return sb_verify_sunuefi_app(r, n) ? n : 0;
 }
 
 /* Extents of the SunUEFI payload inside an official combined boot.img

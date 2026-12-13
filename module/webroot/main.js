@@ -35,7 +35,7 @@ const I18N = {
     actRemove: '移除条目',
     addModalTitle: '新增 OS / UEFI 条目',
     customUefiLbl: '导入 UEFI / 系统镜像',
-    customUefiHint: '自动识别 .uefi / SunUEFI 官方 boot.img / AuxiliaryOS .img / 自带 BootShim 的 UEFI 镜像',
+    customUefiHint: '自动识别 .uefi / SunUEFI 合体或 Fastboot 镜像 / AuxiliaryOS .img / 自带 BootShim 的 UEFI 镜像（含 ANDROID! 封装）',
     pickFileBtn: '从存储选择文件…',
     entryNameLbl: '卡片名称 (最多15字符)',
     entryNameHint: '仅支持 1~15 位英文、数字、空格及 - _ . +',
@@ -99,9 +99,11 @@ const I18N = {
     otaNotInstDesc: '可在下方导入 UEFI / 系统镜像，确认后一键写入槽位 {slot}',
     otaNotInstEmptyDesc: '请先在下方至少导入一个 UEFI / 系统镜像条目后再安装',
     otaNotInstBtn: '立即安装',
-    otaMigTitle: '可一键升级为 MultiBoot v2',
-    otaMigDesc: '已校验原厂内核，无需电脑即可无损升级',
+    otaMigTitle: '可一键无损升级为 MultiBoot v2',
+    otaMigDesc: '已校验原厂内核，升级将自动保留并导入原 SunUEFI 中的 LINUX 条目（可同时合并下方已暂存条目）',
     otaMigBtn: '立即升级',
+    otaMigConfirmBody: '将无损还原原厂内核并升级至 MultiBoot v2，同时自动保留并导入原 SunUEFI 中的 LINUX 条目。',
+    otaMigAutoImportedOk: '已升级至 MultiBoot v2，并自动导入保留条目：{names}',
     otaCoreTitle: '引导组件可更新',
     otaCoreDesc: '待更新组件：{components}。保留当前已安装条目。',
     otaCoreBtn: '更新引导组件',
@@ -185,7 +187,7 @@ const I18N = {
     actRemove: 'Remove entry',
     addModalTitle: 'Add OS / UEFI Entry',
     customUefiLbl: 'Import a UEFI / OS Image',
-    customUefiHint: 'Auto-detects .uefi / official SunUEFI boot.img / AuxiliaryOS .img / UEFI images with their own BootShim',
+    customUefiHint: 'Auto-detects .uefi / SunUEFI combined or Fastboot .img / AuxiliaryOS .img / UEFI images with BootShim (raw or ANDROID!)',
     pickFileBtn: 'Choose File from Storage…',
     entryNameLbl: 'Card Name (max 15 chars)',
     entryNameHint: '1–15 ASCII chars: A–Z, 0–9, space, - _ . +',
@@ -250,8 +252,10 @@ const I18N = {
     otaNotInstEmptyDesc: 'Select or add at least one UEFI entry below before installing',
     otaNotInstBtn: 'Install Now',
     otaMigTitle: 'Ready to Upgrade to MultiBoot v2',
-    otaMigDesc: 'Stock kernel verified; lossless upgrade without PC',
+    otaMigDesc: 'Stock kernel verified; upgrading automatically preserves and imports the SunUEFI LINUX entry (merging any staged entries)',
     otaMigBtn: 'Upgrade Now',
+    otaMigConfirmBody: 'Losslessly upgrades to MultiBoot v2 while automatically preserving and importing the SunUEFI LINUX entry.',
+    otaMigAutoImportedOk: 'Upgraded to MultiBoot v2 and auto-imported: {names}',
     otaCoreTitle: 'Boot Component Updates',
     otaCoreDesc: 'Updates available for {components}. Installed entries will be kept.',
     otaCoreBtn: 'Update Boot Components',
@@ -761,11 +765,11 @@ function renderState() {
     } else if (otaState === 'migrate_multiboot') {
       otaCard.className = 'card ota-card';
       otaTitle.textContent = t('otaMigTitle');
-      otaDesc.textContent = cfgEntries.length > 0 ? t('otaMigDesc') : t('otaNotInstEmptyDesc');
+      otaDesc.textContent = t('otaMigDesc');
       otaBtn.textContent = t('otaMigBtn');
       otaBtn.classList.remove('hidden');
       pendingOtaFn = triggerInstallActive;
-      otaNeedsSelection = cfgEntries.length === 0;
+      otaNeedsSelection = false;
     } else if (components.length && st.kernel_matches_running) {
       otaCard.className = 'card ota-card';
       otaTitle.textContent = t('otaCoreTitle');
@@ -955,9 +959,21 @@ async function runBootOp({ title, okMsg, action, args = [], skipRefresh = false 
   try {
     /* Spawn heavy BOOT op in background so KernelSU's single-threaded ksu.exec
      * is immediately free to serve live poll-op progress & log frames! */
-    await execAction('start-op', action, ...args);
+    const started = await execAction('start-op', action, ...args);
 
     let lastLines = [];
+    if (started && started.operation && started.operation !== 'start-op') {
+      const res = started;
+      progRunning = false;
+      const deltaComplete = applyHeavyDelta(res, action);
+      const summary = summarizeBootResult(res, okMsg);
+      renderOpLogLines([], { kind: 'ok', msg: '✓ ' + summary });
+      setProgVisual('ok', 100, okMsg);
+      showToast(okMsg, 'ok');
+      setBusy(false);
+      if (!skipRefresh && !deltaComplete) refresh(false);
+      return res;
+    }
     const deadline = Date.now() + 180000;
     for (;;) {
       if (Date.now() > deadline) throw new Error(t('timeout'));
@@ -975,6 +991,10 @@ async function runBootOp({ title, okMsg, action, args = [], skipRefresh = false 
         progRunning = false;
         const deltaComplete = applyHeavyDelta(res, action);
         if (res && res.config_synced === false) okMsg = t('directWinLiveOnly');
+        if (res && Array.isArray(res.auto_imported) && res.auto_imported.length > 0) {
+          const importedNames = res.auto_imported.map((x) => x.name).filter(Boolean).join(' / ');
+          if (importedNames) okMsg = fmt('otaMigAutoImportedOk', { names: importedNames });
+        }
         const summary = summarizeBootResult(res, okMsg);
         renderOpLogLines(lastLines, { kind: 'ok', msg: '✓ ' + summary });
         setProgVisual('ok', 100, okMsg);
@@ -1369,10 +1389,12 @@ function triggerInstallActive() {
   const cfgs = (curStatus && Array.isArray(curStatus.config_entries)) ? curStatus.config_entries : [];
   const names = cfgs.map((c) => c.name).join(' / ');
   const updates = bootComponentUpdates(curStatus);
-  const title = updates.length ? t('otaCoreTitle') : !isWrapped
+  const isMigrate = !!(curStatus && curStatus.ota_state === 'migrate_multiboot');
+  const title = updates.length ? t('otaCoreTitle') : isMigrate ? t('otaMigTitle') : !isWrapped
     ? fmt('installFirstTitle', { slot: (curStatus && curStatus.slot) || '' })
     : t('installTitle');
   const body = updates.length ? fmt('otaCoreDesc', { components: updates.join(' / ') })
+    : isMigrate ? t('otaMigConfirmBody')
     : (!isWrapped && cfgs.length > 0)
     ? fmt('installFirstBody', { count: cfgs.length, names })
     : t('installBody');

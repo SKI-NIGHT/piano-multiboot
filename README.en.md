@@ -36,9 +36,9 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full binary specifications 
 ## Key Features
 
 - **Bare-Metal 60fps Pre-UEFI Chooser (`selector/`)**: Position-independent, zero-relocation, zero-`.bss` (`< 128 KiB`) AArch64 selector featuring a dynamic 2/3/4/5/6-card Dark Horizontal Dock UI on the inherited 3200×2136 framebuffer, EL1 1:1 MMU burst blitting, volume-key control, and **Nanosic WN8030 magnetic keyboard** support (`1..6`, arrows, `Enter`, `Esc`).
-- **Unified Self-Verifying Payloads (`PIANO-UEFIv1`)**: 256-byte header + SHA-256 verification. Detects by file header and converts native `.uefi`, official SunUEFI combined `boot.img`, AuxiliaryOS `.img` (optional `autoboot-windows` injection), and UEFI images that carry their own BootShim (Project Mu / EDK2 / UniXNU).
-- **Atomic 8 KiB Boot Request Pages (`PIANO-NEXTv1` v2)**: Ping-pong dual-page writes with monotonic sequence & IEEE CRC32. Switching next-boot target or toggling menu visibility (`HiddenMask`) modifies only 4 KiB (~40 ms, power-loss safe, no 96 MiB repack required). Holding a volume key at boot always overrides direct-boot and reveals all hidden entries.
-- **Lossless Stock Restoration (`PIANO-RSTRv1` v3)**: Mandatory in-memory 96 MiB roundtrip self-check before writing; supports byte-exact stock restoration and lossless migration from the official SunUEFI `SUNUEFI-SPLITv1` combined BOOT.
+- **Unified Self-Verifying Payloads (`PIANO-UEFIv1`)**: 256-byte header + SHA-256 + embedded Pogo `NANO IC` firmware verification. Accurately detects 4 unified import formats: (1) native `.uefi`; (2) official SunUEFI images (96 MiB `SUNUEFI-SPLITv1` combined `boot.img` or standalone `SunUEFI-UEFI-Fastboot.img`); (3) AuxiliaryOS `.img` (`ANDROID!` v0–v2, compact or 96 MiB + AVBf, with optional `autoboot-windows` injection); (4) UEFI images carrying their own BootShim (raw binary or `ANDROID!`-wrapped Project Mu / EDK2 / UniXNU, stripping trailing fastboot DTB).
+- **Atomic 8 KiB Boot Request Pages (`PIANO-NEXTv1` v2)**: Ping-pong dual-page writes with monotonic sequence & IEEE CRC32. Switching next-boot target or toggling menu visibility (`HiddenMask`) modifies only 4 KiB (~40 ms, power-loss safe, no 96 MiB repack required); reinstalling or renaming entries preserves target and hidden state via unique `payload_sha` fallback. Holding a volume key at boot always overrides direct-boot and reveals all hidden entries.
+- **Lossless Stock Restoration (`PIANO-RSTRv1` v3)**: Mandatory in-memory 96 MiB roundtrip self-check before writing; supports byte-exact stock restoration (even when `/data` is full / `ENOSPC`) and lossless migration from the official SunUEFI `SUNUEFI-SPLITv1` (with `SUNUEFI-RSTRv1`) combined BOOT, automatically extracting and preserving the embedded `LINUX` entry.
 - **Android Module & WebUI (`module/`)**: Works on KernelSU / SukiSU / Magisk with two-stage fast loading, real-time streaming progress & log modal, import staging queue (never flashes BOOT early), dynamic boot-mode sync, and full A/B OTA detection + pre-reboot inactive-slot patching.
 - **Pure-Python PC Offline CLI (`tools/piano_multiboot_offline.py`)**: Zero third-party dependencies, strictly file-to-file (refuses `/dev/*` and `\\.\*` device paths, refuses in-place overwrite), verified **100% byte-identical** to the C `piano-multiboot-repack` output across all 96 MiB.
 
@@ -61,7 +61,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full binary specifications 
 > Since v2.0.0 only the Lite module is published: no Dual / Quad bundles or built-in presets, no bundled BootShim, and no support for early transition formats such as `PIANO-MULTIv1` / `PIANO-DUALv1` (flash the matching stock BOOT first).
 
 1. Flash `Piano-MultiBoot-Lite-v2.0.0.zip` in KernelSU / SukiSU / Magisk. Flashing **only installs module files and never modifies `boot`**.
-2. Reboot Android once to activate the module, then open the module **WebUI** and use `+ Add` to import a `.uefi`, an official SunUEFI `boot.img`, an AuxiliaryOS `.img`, or a UEFI image that carries its own BootShim, and tap **Install**.
+2. Reboot Android once to activate the module, then open the module **WebUI** and use `+ Add` to import a `.uefi`, an official SunUEFI image (`boot.img` or `SunUEFI-UEFI-Fastboot.img`), an AuxiliaryOS `.img`, or a UEFI image carrying its own BootShim (raw or `ANDROID!`-wrapped Project Mu / EDK2 / UniXNU), and tap **Install**. If the device already runs an official `SUNUEFI-SPLITv1` (with `SUNUEFI-RSTRv1`) combined BOOT, you can tap **Upgrade** directly without pre-importing anything — the embedded `LINUX` entry is preserved automatically.
 
 ### Option B: PC Pure-Python Offline Tool (Zero Device I/O)
 
@@ -119,7 +119,7 @@ bash tools/build_android_tools.sh
 python3 tools/prepare_pogo.py --download -o build/pogo_fw.lz4
 bash tools/package_release.sh
 
-# Self-contained verification suite (no external images; optional PIANO_REAL_IMAGES_DIR for real-image detection)
+# Self-contained verification suite (no external images; optional PIANO_REAL_IMAGES_DIR for C/Python real-image parity)
 bash tests/run_tests.sh
 ```
 

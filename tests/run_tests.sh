@@ -66,6 +66,13 @@ check_import "$F/unixnu.bin" unixnu_bin
 cp "$TMP/c.uefi" "$TMP/macos.uefi"
 check_import "$F/sunuefi-split.img" sunuefi_boot_img
 cp "$TMP/c.uefi" "$TMP/linux.uefi"
+check_import "$F/sunuefi-norstr.img" sunuefi_boot_img
+check_import "$F/sunuefi-fastboot.img" sunuefi_fastboot_img
+cp "$TMP/c.uefi" "$TMP/linux-fb.uefi"
+check_import "$F/project-mu.img" android_uefi_img --name "PROJECT MU"
+cp "$TMP/c.uefi" "$TMP/mu.uefi"
+check_import "$F/project-mu-raw.img" android_uefi_img --name "MU RAW"
+cp "$TMP/c.uefi" "$TMP/mu-raw.uefi"
 check_import "$TMP/shell.uefi" piano_uefi --name "EDK2_2.1+" --accent 22C55E
 python3 - "$TMP" <<'PY'
 import sys
@@ -76,13 +83,27 @@ t = Path(sys.argv[1])
 mac = pm.parse_uefi_pkg((t / "macos.uefi").read_bytes())
 shell = pm.parse_uefi_pkg((t / "shell.uefi").read_bytes())
 lin = pm.parse_uefi_pkg((t / "linux.uefi").read_bytes())
-assert mac.kind == pm.KIND_UEFI_RAW and mac.entry_flags & pm.EF_ZERO_X0
-assert shell.kind == pm.KIND_UEFI_RAW and not shell.entry_flags & pm.EF_ZERO_X0
+lin_fb = pm.parse_uefi_pkg((t / "linux-fb.uefi").read_bytes())
+mu = pm.parse_uefi_pkg((t / "mu.uefi").read_bytes())
+mu_raw = pm.parse_uefi_pkg((t / "mu-raw.uefi").read_bytes())
+assert mac.kind == pm.KIND_UEFI_RAW and (mac.entry_flags & pm.EF_ZERO_X0)
+assert shell.kind == pm.KIND_UEFI_RAW and not (shell.entry_flags & pm.EF_ZERO_X0)
+assert mu.kind == pm.KIND_UEFI_RAW and not (mu.entry_flags & pm.EF_ZERO_X0)
+assert mu_raw.kind == pm.KIND_UEFI_RAW and not (mu_raw.entry_flags & pm.EF_ZERO_X0)
+# Trailing 16 KiB Qualcomm DTB outside gzip must have been discarded:
+assert mu.params[1] == 112 + 4 * 1024 * 1024
+assert mu_raw.params[1] == 112 + 4 * 1024 * 1024
 assert lin.kind == pm.KIND_UEFI_SUNUEFI and lin.params[1] == 432 and lin.params[2] == 3 * 1024 * 1024
-assert mac.pogo_bytes == shell.pogo_bytes == lin.pogo_bytes == 0
-print("Container kinds / flags verified.")
+assert lin_fb.kind == pm.KIND_UEFI_SUNUEFI and lin_fb.params[1] == 432 and lin_fb.params[2] == 3 * 1024 * 1024
+assert lin_fb.params[4] == 64 + 64 * 1024  # trailing zero padding stripped
+assert mac.pogo_bytes == shell.pogo_bytes == lin.pogo_bytes == lin_fb.pogo_bytes == mu.pogo_bytes == 0
+print("All 4 unified container kinds / flags / DTB-discard verified.")
 PY
 "$REPACK" import-uefi --file "$F/aux.img" --output "$TMP/aux.uefi" | grep -q '"kind":"auxos"'
+"$REPACK" import-uefi --file "$F/aux-v2-96m.img" --output "$TMP/aux-v2-c.uefi" | grep -q '"kind":"auxos"'
+$PY pack-uefi -f "$F/aux-v2-96m.img" -o "$TMP/aux-v2-p.uefi" >/dev/null
+"$REPACK" inspect-uefi --file "$TMP/aux-v2-c.uefi" | grep -q '"kind":"auxos"'
+$PY inspect-uefi "$TMP/aux-v2-p.uefi" --json | grep -q '"kind": "auxos"'
 echo "Stage 2 PASSED"
 
 echo "=== Stage 3: 1..6 entry packing, C/Python parity & byte-exact lossless restore ==="
@@ -161,10 +182,22 @@ cmp "$TMP/mig-c.img" "$TMP/mig-p.img"
 grep -q '"same_selector":true' "$TMP/mig-st.json" && grep -q '"same_pogo":true' "$TMP/mig-st.json"
 "$REPACK" restore --device "$TMP/mig-c.img" --output "$TMP/mig-r.img" >/dev/null
 [ "$(sha "$TMP/mig-r.img")" = "$STOCK_SHA" ]
+# Rename entries while keeping the same payloads -> target (3 -> MACOS NEW) & hidden (LINUX NEW) must survive via unique payload_sha
+rm -f "$TMP/ren-c.img" "$TMP/ren-p.img"
+"$REPACK" install --device "$TMP/sw.img" --payload-dir "$TMP/pay2" --output "$TMP/ren-c.img" \
+  --entry "LINUX NEW|linux|F59E0B|$TMP/linux.uefi" \
+  --entry "MACOS NEW|macos|60A5FA|$TMP/macos.uefi" \
+  --entry "$TMP/aux.uefi" --entry "$TMP/shell.uefi" > "$TMP/ren.json"
+grep -q '"target":3' "$TMP/ren.json" && grep -q '"hidden_mask":2' "$TMP/ren.json"
+$PY install -i "$TMP/sw.img" -o "$TMP/ren-p.img" --payload-dir "$TMP/pay2" \
+  --entry "LINUX NEW|linux|F59E0B|$TMP/linux.uefi" \
+  --entry "MACOS NEW|macos|60A5FA|$TMP/macos.uefi" \
+  --entry "$TMP/aux.uefi" --entry "$TMP/shell.uefi" >/dev/null
+cmp "$TMP/ren-c.img" "$TMP/ren-p.img"
 python3 "$ROOT/tests/test_windows_autoboot.py" "$REPACK" "$STOCK" "$PAY" "$TMP/linux.uefi"
 echo "Stage 5 PASSED"
 
-echo "=== Stage 6: Official SUNUEFI-SPLITv1 combined BOOT -> lossless restore & migration ==="
+echo "=== Stage 6: Official SUNUEFI-SPLITv1 combined BOOT -> lossless restore & auto-LINUX migration ==="
 "$REPACK" status --device "$F/sunuefi-split.img" > "$TMP/sun.json"
 grep -q '"foreign_restorable":true' "$TMP/sun.json"
 grep -q '"legacy_format":"SUNUEFI-SPLITv1"' "$TMP/sun.json"
@@ -172,10 +205,44 @@ grep -q '"legacy_format":"SUNUEFI-SPLITv1"' "$TMP/sun.json"
 [ "$(sha "$TMP/sun-r.img")" = "$STOCK_SHA" ]
 $PY restore -i "$F/sunuefi-split.img" -o "$TMP/sun-rp.img" >/dev/null
 [ "$(sha "$TMP/sun-rp.img")" = "$STOCK_SHA" ]
-"$REPACK" install --device "$F/sunuefi-split.img" --payload-dir "$PAY" --entry "$TMP/linux.uefi" --output "$TMP/sun-c.img" \
-  | grep -q '"migrated_from":"SUNUEFI-SPLITv1"'
-$PY install -i "$F/sunuefi-split.img" -o "$TMP/sun-p.img" --payload-dir "$PAY" --entry "$TMP/linux.uefi" >/dev/null
-cmp "$TMP/sun-c.img" "$TMP/sun-p.img"
+# 6a. Empty user entries -> auto-imports LINUX (entry_count=2)
+rm -f "$TMP/sun-empty-c.img" "$TMP/sun-empty-p.img"
+"$REPACK" install --device "$F/sunuefi-split.img" --payload-dir "$PAY" --output "$TMP/sun-empty-c.img" > "$TMP/sun-empty.json"
+grep -q '"migrated_from":"SUNUEFI-SPLITv1"' "$TMP/sun-empty.json"
+grep -q '"entry_count":2' "$TMP/sun-empty.json"
+grep -q '"auto_imported":\[{"name":"LINUX"' "$TMP/sun-empty.json"
+$PY install -i "$F/sunuefi-split.img" -o "$TMP/sun-empty-p.img" --payload-dir "$PAY" >/dev/null
+cmp "$TMP/sun-empty-c.img" "$TMP/sun-empty-p.img"
+"$REPACK" restore --device "$TMP/sun-empty-c.img" --output "$TMP/sun-empty-r.img" >/dev/null
+[ "$(sha "$TMP/sun-empty-r.img")" = "$STOCK_SHA" ]
+# 6b. Merge with staged entry (UEFI SHELL) -> 3 entries total (ANDROID + UEFI SHELL + LINUX)
+rm -f "$TMP/sun-merge-c.img" "$TMP/sun-merge-p.img"
+"$REPACK" install --device "$F/sunuefi-split.img" --payload-dir "$PAY" --entry "$TMP/shell.uefi" --output "$TMP/sun-merge-c.img" > "$TMP/sun-merge.json"
+grep -q '"entry_count":3' "$TMP/sun-merge.json"
+grep -q '"auto_imported":\[{"name":"LINUX"' "$TMP/sun-merge.json"
+$PY install -i "$F/sunuefi-split.img" -o "$TMP/sun-merge-p.img" --payload-dir "$PAY" --entry "$TMP/shell.uefi" >/dev/null
+cmp "$TMP/sun-merge-c.img" "$TMP/sun-merge-p.img"
+# 6c. Dedup by payload_sha: passing the same linux.uefi does NOT duplicate (entry_count=2, auto_imported=[])
+rm -f "$TMP/sun-dup-c.img" "$TMP/sun-dup-p.img"
+"$REPACK" install --device "$F/sunuefi-split.img" --payload-dir "$PAY" --entry "$TMP/linux.uefi" --output "$TMP/sun-dup-c.img" > "$TMP/sun-dup.json"
+grep -q '"entry_count":2' "$TMP/sun-dup.json"
+grep -q '"auto_imported":\[\]' "$TMP/sun-dup.json"
+$PY install -i "$F/sunuefi-split.img" -o "$TMP/sun-dup-p.img" --payload-dir "$PAY" --entry "$TMP/linux.uefi" >/dev/null
+cmp "$TMP/sun-dup-c.img" "$TMP/sun-dup-p.img"
+# 6d. Name collision: user entry named LINUX -> auto-imported entry yields as "LINUX 2"
+rm -f "$TMP/sun-clash-c.img" "$TMP/sun-clash-p.img"
+"$REPACK" install --device "$F/sunuefi-split.img" --payload-dir "$PAY" --entry "LINUX|uefi|A855F7|$TMP/shell.uefi" --output "$TMP/sun-clash-c.img" > "$TMP/sun-clash.json"
+grep -q '"entry_count":3' "$TMP/sun-clash.json"
+grep -q '"auto_imported":\[{"name":"LINUX 2"' "$TMP/sun-clash.json"
+$PY install -i "$F/sunuefi-split.img" -o "$TMP/sun-clash-p.img" --payload-dir "$PAY" --entry "LINUX|uefi|A855F7|$TMP/shell.uefi" >/dev/null
+cmp "$TMP/sun-clash-c.img" "$TMP/sun-clash-p.img"
+# 6e. Full (5 distinct secondary entries) -> must fail clearly
+"$REPACK" import-uefi --file "$F/raw-shim.bin" --name "UEFI 3" --output "$TMP/shell3.uefi" >/dev/null
+must_fail "$REPACK" install --device "$F/sunuefi-split.img" --payload-dir "$PAY" --output "$TMP/sun-full-c.img" \
+  --entry "$TMP/macos.uefi" --entry "$TMP/aux.uefi" --entry "$TMP/shell.uefi" --entry "$TMP/shell2.uefi" --entry "$TMP/shell3.uefi"
+must_fail $PY install -i "$F/sunuefi-split.img" -o "$TMP/sun-full-p.img" --payload-dir "$PAY" \
+  --entry "$TMP/macos.uefi" --entry "$TMP/aux.uefi" --entry "$TMP/shell.uefi" --entry "$TMP/shell2.uefi" --entry "$TMP/shell3.uefi"
+# 6f. Missing RSTRv1 -> must fail
 must_fail "$REPACK" install --device "$F/sunuefi-norstr.img" --payload-dir "$PAY" --output "$TMP/x.img"
 must_fail $PY install -i "$F/sunuefi-norstr.img" -o "$TMP/x2.img" --payload-dir "$PAY"
 echo "Stage 6 PASSED"
@@ -191,6 +258,12 @@ must_fail "$REPACK" import-uefi --file "$F/raw-noshim.fd" --output "$TMP/x7.uefi
 must_fail $PY pack-uefi -f "$F/raw-noshim.fd" -o "$TMP/x8.uefi"
 must_fail "$REPACK" import-uefi --file "$F/stock.img" --output "$TMP/x9.uefi"
 must_fail $PY pack-uefi -f "$F/stock.img" -o "$TMP/x10.uefi"
+must_fail "$REPACK" import-uefi --file "$F/bad-pogo.uefi" --output "$TMP/x-bp-c.uefi"
+must_fail $PY pack-uefi -f "$F/bad-pogo.uefi" -o "$TMP/x-bp-p.uefi"
+must_fail "$REPACK" import-uefi --file "$F/bad-gzip.img" --output "$TMP/x-bg-c.uefi"
+must_fail $PY pack-uefi -f "$F/bad-gzip.img" -o "$TMP/x-bg-p.uefi"
+must_fail "$REPACK" import-uefi --file "$F/sunuefi-fastboot-badapp.img" --output "$TMP/x-ba-c.uefi"
+must_fail $PY pack-uefi -f "$F/sunuefi-fastboot-badapp.img" -o "$TMP/x-ba-p.uefi"
 for opt in "--kind-hint linux" "--base-uefi $TMP/linux.uefi" "--bootshim $F/raw-shim.bin" "--pogo-from $TMP/linux.uefi"; do
   # shellcheck disable=SC2086
   must_fail "$REPACK" import-uefi --file "$F/raw-shim.bin" $opt --output "$TMP/x11.uefi"
@@ -218,18 +291,24 @@ done
 node --check "$ROOT/module/webroot/main.js"
 python3 -m py_compile "$ROOT"/tools/*.py "$ROOT"/tests/*.py "$ROOT"/aux-fastefi/*.py
 python3 - "$ROOT" <<'PY'
-import subprocess, sys
-root = sys.argv[1]
-files = subprocess.check_output(["git", "-C", root, "ls-files", "-co", "--exclude-standard"], text=True).split()
+import os, subprocess, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+if (root / ".git").exists():
+    files = subprocess.check_output(["git", "-C", str(root), "ls-files", "-co", "--exclude-standard"], text=True).splitlines()
+else:
+    files = [
+        p.relative_to(root).as_posix()
+        for p in root.rglob("*")
+        if p.is_file() and not any(part in (".git", "build", "__pycache__") for part in p.relative_to(root).parts)
+    ]
 text_ext = (".sh", ".py", ".c", ".h", ".S", ".js", ".html", ".css", ".md", ".prop", ".json", ".yml", ".ld")
 bad = []
 for f in files:
     if f.endswith(text_ext) or f.endswith(("update-binary", "updater-script", "Makefile")):
-        try:
-            if b"\r\n" in open(f"{root}/{f}", "rb").read():
-                bad.append(f)
-        except FileNotFoundError:
-            pass
+        p = root / f
+        if p.is_file() and b"\r\n" in p.read_bytes():
+            bad.append(f)
 assert not bad, f"CRLF line endings in: {bad}"
 print("LF line endings verified.")
 PY
@@ -287,16 +366,108 @@ print("Release artifacts verified:", ", ".join(p.name for p in (lite, pc, cli)))
 PY
 echo "Stage 10 PASSED"
 
+echo "=== Stage 11: Host manager.sh end-to-end (SPLITv1 reconcile, uefi_sunuefi badge, restore & ENOSPC) ==="
+MMOD="$TMP/mmod"
+MSTATE="$TMP/mstate"
+MBOOT="$TMP/mboot"
+MBIN="$TMP/mbin"
+mkdir -p "$MMOD/bin" "$MMOD/payload" "$MSTATE/entries" "$MBOOT" "$MBIN"
+cp -f "$ROOT"/module/*.sh "$ROOT/module/module.prop" "$MMOD/"
+cp -f "$REPACK" "$REQ" "$MMOD/bin/"
+cp -f "$PAY/selector.bin" "$PAY/pogo_fw.lz4" "$PAY/policy.json" "$MMOD/payload/"
+cat > "$MBIN/getprop" <<'EOF'
+#!/bin/sh
+case "$1" in
+  ro.product.device) echo piano ;;
+  ro.boot.slot_suffix) echo _a ;;
+  ro.boot.flash.locked) echo 0 ;;
+  ro.boot.vbmeta.device_state) echo unlocked ;;
+  ro.boot.verifiedbootstate) echo orange ;;
+esac
+EOF
+chmod +x "$MBIN/getprop"
+HOST_BANNER=$(tr -d '\r\n' < /proc/version)
+python3 "$ROOT/tests/fixtures.py" "$TMP/mfx" --banner "$HOST_BANNER" >/dev/null
+MSTOCK_SHA=$(sha "$TMP/mfx/stock.img")
+cp -f "$TMP/mfx/sunuefi-split.img" "$MBOOT/boot_a"
+cp -f "$TMP/mfx/stock.img" "$MBOOT/boot_b"
+
+run_mgr() {
+  PATH="$MBIN:$PATH" PIANO_STATE_DIR="$MSTATE" PIANO_BOOT_DIR="$MBOOT" \
+    PIANO_FALLBACK_OP_DIR="$TMP/mfop" PIANO_CONFIRMED_UNLOCKED=1 \
+    sh "$MMOD/manager.sh" "$@"
+}
+
+# 11a. quick-status detects SUNUEFI-SPLITv1 -> migrate_multiboot
+run_mgr quick-status > "$TMP/m-qs0.json"
+grep -q '"ota_state":"migrate_multiboot"' "$TMP/m-qs0.json"
+# 11b. reinstall on SPLITv1 with empty entries.conf auto-imports LINUX AND persists it to entries/ + entries.conf
+run_mgr reinstall > "$TMP/m-reinst.json"
+grep -q '"auto_imported":\[{"name":"LINUX"' "$TMP/m-reinst.json"
+grep -q '"kind":"uefi_sunuefi"' "$TMP/m-reinst.json"
+grep -q 'LINUX' "$MSTATE/entries.conf"
+[ -f "$MSTATE/install-state.json" ]
+# 11c. restore clears install-state.json and restores stock boot_a byte-for-byte
+run_mgr restore > "$TMP/m-rest.json"
+[ "$(sha "$MBOOT/boot_a")" = "$MSTOCK_SHA" ]
+[ ! -f "$MSTATE/install-state.json" ]
+# 11d. ENOSPC / unwritable STATE_DIR & FALLBACK_OP_DIR: restore, start-op restore, and restore-inactive MUST still succeed
+run_mgr reinstall >/dev/null
+run_mgr install-inactive >/dev/null
+chmod 555 "$MSTATE"
+NO_DIR="$TMP/ro-dir"
+mkdir -p "$NO_DIR"
+chmod 555 "$NO_DIR"
+trap 'chmod -R u+w "$MSTATE" "$NO_DIR" 2>/dev/null || true; rm -rf "$TMP"' EXIT
+PATH="$MBIN:$PATH" PIANO_STATE_DIR="$MSTATE" PIANO_BOOT_DIR="$MBOOT" \
+  PIANO_FALLBACK_OP_DIR="$NO_DIR/sub" PIANO_CONFIRMED_UNLOCKED=1 \
+  sh "$MMOD/manager.sh" restore > "$TMP/m-ro-rest.json"
+[ "$(sha "$MBOOT/boot_a")" = "$MSTOCK_SHA" ]
+# Re-wrap boot_a then test start-op restore under unwritable state + unwritable fallback
+chmod 755 "$MSTATE"
+run_mgr reinstall >/dev/null
+chmod 555 "$MSTATE"
+PATH="$MBIN:$PATH" PIANO_STATE_DIR="$MSTATE" PIANO_BOOT_DIR="$MBOOT" \
+  PIANO_FALLBACK_OP_DIR="$NO_DIR/sub" PIANO_CONFIRMED_UNLOCKED=1 \
+  sh "$MMOD/manager.sh" start-op restore > "$TMP/m-ro-startop.json"
+[ "$(sha "$MBOOT/boot_a")" = "$MSTOCK_SHA" ]
+PATH="$MBIN:$PATH" PIANO_STATE_DIR="$MSTATE" PIANO_BOOT_DIR="$MBOOT" \
+  PIANO_FALLBACK_OP_DIR="$NO_DIR/sub" PIANO_CONFIRMED_UNLOCKED=1 \
+  sh "$MMOD/manager.sh" restore-inactive > "$TMP/m-ro-inact.json"
+[ "$(sha "$MBOOT/boot_b")" = "$MSTOCK_SHA" ]
+chmod 755 "$MSTATE" "$NO_DIR"
+echo "Stage 11 PASSED"
+
 if [ -n "${PIANO_REAL_IMAGES_DIR:-}" ] && [ -d "$PIANO_REAL_IMAGES_DIR" ]; then
-  echo "=== Optional: real image inspection ($PIANO_REAL_IMAGES_DIR) ==="
+  echo "=== Optional: real image C <-> Python parity ($PIANO_REAL_IMAGES_DIR) ==="
   for img in "$PIANO_REAL_IMAGES_DIR"/*; do
     [ -f "$img" ] || continue
-    printf '%s: ' "$(basename "$img")"
-    "$REPACK" inspect-uefi --file "$img" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["source_format"] or "rejected", d["error"][:80])' || true
+    bn=$(basename "$img")
+    "$REPACK" inspect-uefi --file "$img" > "$TMP/ri-c.json" || true
+    $PY inspect-uefi "$img" --json > "$TMP/ri-p.json" || true
+    c_fmt=$(jget "$TMP/ri-c.json" source_format)
+    p_fmt=$(jget "$TMP/ri-p.json" source_format)
+    c_kind=$(jget "$TMP/ri-c.json" kind)
+    p_kind=$(jget "$TMP/ri-p.json" kind)
+    echo "  $bn -> format=$c_fmt (py=$p_fmt), kind=$c_kind (py=$p_kind)"
+    [ "$c_fmt" = "$p_fmt" ] && [ "$c_kind" = "$p_kind" ]
+    if [ "$(jget "$TMP/ri-c.json" valid)" = "True" ]; then
+      rm -f "$TMP/ri-c.uefi" "$TMP/ri-p.uefi"
+      "$REPACK" import-uefi --file "$img" --payload-dir "$PAY" --output "$TMP/ri-c.uefi" >/dev/null
+      $PY pack-uefi -f "$img" --payload-dir "$PAY" -o "$TMP/ri-p.uefi" >/dev/null
+      if [ "$c_kind" != "auxos" ]; then
+        cmp "$TMP/ri-c.uefi" "$TMP/ri-p.uefi"
+        echo "    C <-> Python .uefi byte-identical ($(stat -c %s "$TMP/ri-c.uefi") bytes)"
+      else
+        "$REPACK" inspect-uefi --file "$TMP/ri-c.uefi" | grep -q '"kind":"auxos"'
+        "$REPACK" inspect-uefi --file "$TMP/ri-p.uefi" | grep -q '"kind":"auxos"'
+        echo "    AuxOS C & Python containers both verified"
+      fi
+    fi
   done
 fi
 
 echo ""
 echo "================================================================"
-echo "  ALL 11 SELF-CONTAINED MULTIBOOT v2 VERIFICATION STAGES PASSED"
+echo "  ALL 12 SELF-CONTAINED MULTIBOOT v2 VERIFICATION STAGES PASSED"
 echo "================================================================"

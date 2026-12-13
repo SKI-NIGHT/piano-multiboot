@@ -15,8 +15,12 @@ piano_current_identity() {
     _a|_b) ;;
     *) piano_fail "无法识别当前 A/B 槽位: ${slot:-empty}"; return 1 ;;
   esac
-  bootdev="/dev/block/by-name/boot$slot"
-  [ -b "$bootdev" ] || { piano_fail "找不到块设备: $bootdev"; return 1; }
+  bootdev="${PIANO_BOOT_DIR:-/dev/block/by-name}/boot$slot"
+  if [ -n "${PIANO_BOOT_DIR:-}" ]; then
+    [ -f "$bootdev" ] || [ -b "$bootdev" ] || { piano_fail "找不到镜像: $bootdev"; return 1; }
+  else
+    [ -b "$bootdev" ] || { piano_fail "找不到块设备: $bootdev"; return 1; }
+  fi
   return 0
 }
 

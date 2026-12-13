@@ -484,6 +484,7 @@ struct multiv2_inspect {
   uint8_t bundle_sha[32];
   uint64_t sel_bytes, sel_mem, sel_meta_off;
   uint8_t entry_sha[PIANO_MAX_ENTRIES][32];
+  uint8_t entry_payload_sha[PIANO_MAX_ENTRIES][32];
   unsigned char req_pages[2 * PAGE];
   int has_req;
   uint64_t boot_used_bytes;
@@ -571,6 +572,9 @@ static struct blob restore_multiv2_boot(const unsigned char *wrapped, struct mul
       uint64_t poff = m->Entries[i].PayloadOff, plen = m->Entries[i].PayloadBytes;
       if (poff && plen && poff + plen <= kbytes) {
         piano_sha256(k + poff, (size_t)plen, mi->entry_sha[i]);
+        if (plen >= PAGE + 64u && !memcmp(k + poff, kUefiPkgMagic, 16)) {
+          memcpy(mi->entry_payload_sha[i], k + poff + 136u, 32u);
+        }
       }
     }
     uint64_t req_off = align_to(orig_span, PAGE);
@@ -934,6 +938,7 @@ static struct blob build_multiv2_boot(const unsigned char *stock, const struct p
                                       int have_hidden, uint32_t hidden_mask,
                                       const unsigned char *saved_req, int have_saved_req,
                                       const PIANO_MULTI_META *previous,
+                                      const uint8_t (*prev_payload_sha)[32],
                                       uint64_t *used_bytes_out,
                                       uint8_t stock_sha_out[32],
                                       struct multiv2_inspect *mi_out) {
@@ -1020,11 +1025,26 @@ static struct blob build_multiv2_boot(const unsigned char *stock, const struct p
     PianoBootRequestReadForCount(saved_req, previous->BundleSha256, previous->EntryCount, &prev_t, &prev_h);
     if (prev_t == 1u) init_t = 1u;
     for (uint32_t old_id = 1; old_id < previous->EntryCount; ++old_id) {
+      uint32_t matched = 0u;
       for (uint32_t new_id = 1; new_id < entry_count; ++new_id) {
-        if (strncasecmp(previous->Entries[old_id].Name, pb->sec[new_id - 1].name, 16)) continue;
-        if (prev_t == old_id + 1u) init_t = new_id + 1u;
-        if (prev_h & (1u << old_id)) init_h |= 1u << new_id;
-        break;
+        if (!strncasecmp(previous->Entries[old_id].Name, pb->sec[new_id - 1].name, 16)) {
+          matched = new_id;
+          break;
+        }
+      }
+      if (!matched && prev_payload_sha) {
+        uint32_t hits = 0u, cand = 0u;
+        for (uint32_t new_id = 1; new_id < entry_count; ++new_id) {
+          if (!memcmp(prev_payload_sha[old_id], pb->sec[new_id - 1].hdr.payload_sha, 32u)) {
+            cand = new_id;
+            ++hits;
+          }
+        }
+        if (hits == 1u) matched = cand;
+      }
+      if (matched) {
+        if (prev_t == old_id + 1u) init_t = matched + 1u;
+        if (prev_h & (1u << old_id)) init_h |= 1u << matched;
       }
     }
   }
@@ -1252,7 +1272,7 @@ int main(int argc, char **argv) {
     struct uefi_inspect_result r = inspect_uefi_buffer(raw.data, raw.size);
     uint8_t sha[32];
     piano_sha256(raw.data, raw.size, sha);
-    char sha_hex[65], model_esc[192], err_esc[700];
+    char sha_hex[65], model_esc[192], err_esc[800];
     hex_encode(sha, 32, sha_hex);
     json_escape(r.dtb_model, model_esc, sizeof(model_esc));
     json_escape(r.error, err_esc, sizeof(err_esc));
@@ -1538,11 +1558,16 @@ int main(int argc, char **argv) {
     struct blob stock;
     unsigned char saved_req[2 * PAGE];
     PIANO_MULTI_META previous;
+    uint8_t prev_payload_sha[PIANO_MAX_ENTRIES][32];
     int has_saved_req = 0;
     uint64_t sel_off = 0; const PIANO_MULTI_META *m2 = NULL;
     const char *migrated_from = "stock";
     struct payload_bundle_v2 pb = {0};
     char previous_entry_sha[65] = {0};
+    struct blob auto_sunuefi = {0, 0};
+    int auto_imported = 0;
+    char auto_name[16] = {0}, auto_sha[65] = {0};
+    memset(prev_payload_sha, 0, sizeof(prev_payload_sha));
 
     if (find_multiv2_meta(cur.data, &sel_off, &m2)) {
       op_progress(50, "检测到 PIANO-MULTIv2，正在无损提取原厂 Android BOOT...");
@@ -1551,6 +1576,7 @@ int main(int argc, char **argv) {
       if (mi.has_req) {
         memcpy(saved_req, mi.req_pages, 2 * PAGE);
         previous = mi.meta;
+        memcpy(prev_payload_sha, mi.entry_payload_sha, sizeof(prev_payload_sha));
         has_saved_req = 1;
       }
       if (edit_windows) {
@@ -1575,10 +1601,15 @@ int main(int argc, char **argv) {
       migrated_from = "PIANO-MULTIv2";
       free(cur.data);
     } else if (has_legacy_sunuefi(cur.data)) {
-      op_progress(50, "检测到官方 SUNUEFI-SPLITv1，正在无损提取原厂 BOOT...");
+      op_progress(50, "检测到官方 SUNUEFI-SPLITv1，正在无损提取原厂 BOOT 与内置 Linux 条目...");
       stock = try_restore_sunuefi_rstr(cur.data);
-      free(cur.data);
       require(stock.data != NULL, "SUNUEFI-SPLITv1 lacks valid SUNUEFI-RSTRv1 catalog; flash the matching stock boot first");
+      struct uefi_inspect_result sr;
+      int src = build_uefi_from_file(cur.data, cur.size, "LINUX", "linux", 0xF59E0Bu, -2,
+                                     &auto_sunuefi.data, &auto_sunuefi.size, &sr);
+      free(cur.data);
+      require(src == 0 && auto_sunuefi.data != NULL,
+              sr.error[0] ? sr.error : "failed to extract Linux entry from SUNUEFI-SPLITv1 BOOT");
       migrated_from = "SUNUEFI-SPLITv1";
     } else {
       require(!has_foreign_wrapper(cur.data), "unsupported legacy multiboot wrapper; flash the matching stock BOOT first");
@@ -1598,6 +1629,49 @@ int main(int argc, char **argv) {
 
     op_progress(62, "加载 selector.bin 与全部 PIANO-UEFIv1 条目载荷...");
     if (!edit_windows) pb = load_payloads_v2(payload_dir, active_specs, active_spec_count, use_explicit_specs);
+    if (!edit_windows && auto_sunuefi.data) {
+      struct uefi_pkg_header ah;
+      char aerr[128] = {0};
+      require(parse_uefi_pkg(auto_sunuefi.data, auto_sunuefi.size, &ah, aerr, sizeof(aerr)) == 0,
+              aerr[0] ? aerr : "extracted SunUEFI Linux container is invalid");
+      int dup = 0;
+      for (uint32_t i = 0; i < pb.sec_count; ++i) {
+        if (!memcmp(pb.sec[i].hdr.payload_sha, ah.payload_sha, 32u)) { dup = 1; break; }
+      }
+      if (dup) {
+        free(auto_sunuefi.data);
+        auto_sunuefi.data = NULL;
+      } else {
+        require(pb.sec_count < PIANO_MAX_ENTRIES - 1,
+                "cannot auto-import SunUEFI LINUX entry: already at maximum 5 secondary entries; remove one entry first");
+        char chosen[16] = "LINUX";
+        for (int n = 1; n <= 9; ++n) {
+          if (n > 1) snprintf(chosen, sizeof(chosen), "LINUX %d", n);
+          int clash = 0;
+          for (uint32_t i = 0; i < pb.sec_count; ++i) {
+            if (!strcasecmp(pb.sec[i].name, chosen)) { clash = 1; break; }
+          }
+          if (!clash) break;
+        }
+        if (strcmp(chosen, "LINUX") != 0) {
+          up_restamp_name(auto_sunuefi.data, auto_sunuefi.size, chosen);
+          require(parse_uefi_pkg(auto_sunuefi.data, auto_sunuefi.size, &ah, aerr, sizeof(aerr)) == 0,
+                  "failed to restamp auto-imported SunUEFI entry");
+        }
+        struct loaded_entry *le = &pb.sec[pb.sec_count++];
+        memset(le, 0, sizeof(*le));
+        le->data = auto_sunuefi;
+        le->hdr = ah;
+        memcpy(le->name, chosen, sizeof(le->name));
+        le->icon = PIANO_ICON_LINUX;
+        le->accent = 0xF59E0Bu;
+        auto_sunuefi.data = NULL;
+        auto_imported = 1;
+        memcpy(auto_name, chosen, sizeof(auto_name));
+        hex_encode(ah.file_sha, 32, auto_sha);
+        compute_bundle_sha_v2(&pb);
+      }
+    }
     uint32_t target = 0; int have_target = 0;
     if (target_arg) {
       require(resolve_target_for_bundle(target_arg, &pb, &target) == 0,
@@ -1611,7 +1685,7 @@ int main(int argc, char **argv) {
     struct multiv2_inspect out_mi;
     struct blob packed = build_multiv2_boot(stock.data, &pb, have_target, target,
                                             have_hidden, opt_hidden_mask,
-                                            saved_req, has_saved_req, &previous,
+                                            saved_req, has_saved_req, &previous, prev_payload_sha,
                                             &used_bytes, stock_sha, &out_mi);
     if (edit_windows && entry_output) {
       const struct blob *entry = &pb.sec[entry_id - 1].data;
@@ -1648,6 +1722,11 @@ int main(int argc, char **argv) {
            final_t, tname, gen_hex,
            out_mi.meta.ContainerBytes, used_bytes, free_bytes, BOOT_BYTES, stock_hex, packed_hex, previous_entry_sha);
     print_entries_json(&out_mi.meta, final_h, out_mi.entry_sha);
+    if (auto_imported) {
+      printf(",\"auto_imported\":[{\"name\":\"%s\",\"sha256\":\"%s\"}]", auto_name, auto_sha);
+    } else {
+      printf(",\"auto_imported\":[]");
+    }
     printf("}\n");
     free(stock.data); free(packed.data); free_bundle_v2(&pb);
     return 0;

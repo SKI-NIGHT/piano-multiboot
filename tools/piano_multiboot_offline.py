@@ -568,16 +568,119 @@ class UefiPkgHeader:
     file_sha: bytes
 
 
+def lz4_frame_decompress(src: bytes, max_out: int = 0x10000) -> Optional[bytes]:
+    """Minimal LZ4 Frame decompressor matching selector/AuxLz4.c."""
+    if len(src) < 11 or struct.unpack_from("<I", src, 0)[0] != 0x184D2204:
+        return None
+    flg = src[4]
+    if (flg & 0xC0) != 0x40:
+        return None
+    has_blk_crc = bool(flg & 0x10)
+    pos = 6 + (8 if flg & 0x08 else 0) + (4 if flg & 0x01 else 0) + 1
+    if pos + 4 > len(src):
+        return None
+    out = bytearray()
+    while True:
+        if pos + 4 > len(src):
+            return None
+        bh = struct.unpack_from("<I", src, pos)[0]
+        pos += 4
+        if bh == 0:
+            break
+        uncomp = bool(bh & 0x80000000)
+        bsz = bh & 0x7FFFFFFF
+        if pos + bsz > len(src):
+            return None
+        blk = src[pos : pos + bsz]
+        pos += bsz
+        if uncomp:
+            if len(out) + bsz > max_out:
+                return None
+            out += blk
+        else:
+            s = 0
+            while s < bsz:
+                tok = blk[s]
+                s += 1
+                lit = tok >> 4
+                if lit == 15:
+                    while True:
+                        if s >= bsz:
+                            return None
+                        ex = blk[s]
+                        s += 1
+                        lit += ex
+                        if ex != 255:
+                            break
+                if s + lit > bsz or len(out) + lit > max_out:
+                    return None
+                out += blk[s : s + lit]
+                s += lit
+                if s >= bsz:
+                    break
+                if s + 2 > bsz:
+                    return None
+                off = blk[s] | (blk[s + 1] << 8)
+                s += 2
+                if off == 0 or off > len(out):
+                    return None
+                mlen = (tok & 0x0F) + 4
+                if (tok & 0x0F) == 15:
+                    while True:
+                        if s >= bsz:
+                            return None
+                        ex = blk[s]
+                        s += 1
+                        mlen += ex
+                        if ex != 255:
+                            break
+                if len(out) + mlen > max_out:
+                    return None
+                for _ in range(mlen):
+                    out.append(out[-off])
+        if has_blk_crc:
+            if pos + 4 > len(src):
+                return None
+            pos += 4
+    return bytes(out)
+
+
+def validate_pogo_fw(lz4: bytes) -> bool:
+    """Validate WN8030 keyboard firmware: LZ4 frame -> 64B NANO IC header + code checksum."""
+    if not 64 <= len(lz4) <= 0x20000:
+        return False
+    raw = lz4_frame_decompress(lz4, 0x10000)
+    if raw is None or len(raw) < 68 or raw[:7] != b"NANO IC":
+        return False
+    code_size, checksum = struct.unpack_from("<II", raw, 48)
+    if code_size != len(raw) - 64 or (code_size & 3) != 0:
+        return False
+    return (sum(raw[64:]) & 0xFFFFFFFF) == checksum
+
+
 def verify_sunuefi_app(buf: bytes) -> bool:
-    if len(buf) < 64 or buf[0:16] != APP_MAGIC:
+    if len(buf) < 128 or buf[0:16] != APP_MAGIC:
         return False
     ver, hsz = struct.unpack_from("<II", buf, 16)
     if ver != 1 or hsz != 64:
         return False
-    app_len = struct.unpack_from("<Q", buf, 24)[0]
-    if 64 + app_len > len(buf) or app_len < 64:
+    body = struct.unpack_from("<Q", buf, 24)[0]
+    if body < 64 or body != len(buf) - 64:
         return False
-    return sha256_bytes(buf[64 : 64 + app_len]) == buf[32:64]
+    return sha256_bytes(buf[64 : 64 + body]) == buf[32:64]
+
+
+def app_in_region(region: bytes) -> int:
+    """SUNUEFI-APPv1 at the start of a zero-padded region (e.g. fastboot ramdisk)."""
+    if len(region) < 128 or region[0:16] != APP_MAGIC:
+        return 0
+    body = struct.unpack_from("<Q", region, 24)[0]
+    if body < 64 or body > len(region) - 64:
+        return 0
+    n = 64 + body
+    if any(region[n:]):
+        return 0
+    return n if verify_sunuefi_app(region[:n]) else 0
 
 
 def parse_uefi_pkg(buf: bytes) -> UefiPkgHeader:
@@ -626,7 +729,8 @@ def parse_uefi_pkg(buf: bytes) -> UefiPkgHeader:
             overlap(pogo_rel, pogo_bytes, p[0], first_bytes) or
             overlap(pogo_rel, pogo_bytes, p[3], p[4]) or
             overlap(pogo_rel, pogo_bytes, p[5], p[6]) or
-            buf[pogo_rel : pogo_rel + 4] != b"\x04\x22\x4D\x18")):
+            buf[pogo_rel : pogo_rel + 4] != b"\x04\x22\x4D\x18" or
+            not validate_pogo_fw(buf[pogo_rel : pogo_rel + pogo_bytes]))):
         raise OfflineToolError("PIANO-UEFIv1 embedded Pogo LZ4 invalid.")
 
     if sha256_bytes(buf[PAGE:]) != payload_sha:
@@ -791,6 +895,100 @@ def aux_autoboot_status(initrd: bytes) -> dict:
     return {"has_autoboot": has_auto, "windows_menu_seconds": int(match[1]) if has_auto and match else None}
 
 
+GZIP_CAP = 64 * 1024 * 1024
+RAW_UEFI_MAX = 0x02000000
+
+
+def _inflate_single_gzip(data: bytes, max_bytes: int = GZIP_CAP) -> Optional[bytes]:
+    """Decompress a single RFC 1952 gzip member; ignore any trailing data (e.g. appended DTB)."""
+    if len(data) < 18 or data[:3] != b"\x1f\x8b\x08":
+        return None
+    try:
+        dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        out = dec.decompress(data, max_bytes + 1)
+        out += dec.flush()
+    except zlib.error:
+        return None
+    if not dec.eof or len(out) > max_bytes:
+        return None
+    return out
+
+
+def _fv_header_valid(buf: bytes, fv: int) -> Optional[int]:
+    """Validate EFI_FIRMWARE_VOLUME_HEADER at offset fv ('_FVH' at fv + 0x28). Returns FvLength."""
+    if fv < 64 or fv > PAGE or (fv & 3) or len(buf) - fv < 0x48:
+        return None
+    h = memoryview(buf)[fv:]
+    if bytes(h[0x28:0x2C]) != b"_FVH":
+        return None
+    flen = struct.unpack_from("<Q", h, 0x20)[0]
+    hlen = struct.unpack_from("<H", h, 0x30)[0]
+    if h[0x37] != 2 or hlen < 0x48 or (hlen & 1) or hlen > 0x1000 or hlen > len(buf) - fv:
+        return None
+    if flen < hlen or flen > len(buf) - fv:
+        return None
+    words = struct.unpack_from(f"<{hlen // 2}H", h, 0)
+    if sum(words) & 0xFFFF:
+        return None
+    return flen
+
+
+def _find_bootshim_fv(buf: bytes) -> Optional[Tuple[int, int]]:
+    """Return (shim_bytes, fv_len) for a BootShim + UEFI FD payload, or None."""
+    if len(buf) < 0x20000:
+        return None
+    lim = min(len(buf), 65536)
+    pos = buf.find(b"_FVH", 0x68, lim)
+    while pos != -1:
+        fv = pos - 0x28
+        flen = _fv_header_valid(buf, fv)
+        if flen is not None:
+            if struct.unpack_from("<I", buf, 0)[0] == 0 and struct.unpack_from("<I", buf, 4)[0] == 0:
+                return None
+            return fv, flen
+        pos = buf.find(b"_FVH", pos + 1, lim)
+    return None
+
+
+def _is_unixnu(buf: bytes, shim: int, fv_len: int) -> bool:
+    """UniXNU: fingerprinted 192-byte shim, or appended Apple DTB after the FD."""
+    if shim == 192 and struct.unpack_from("<II", buf, 0) == (0x10000601, 0x1400000F):
+        return True
+    start = shim + fv_len
+    if start >= len(buf):
+        return False
+    pos = buf.find(b"\xd0\x0d\xfe\xed", start)
+    if pos == -1 or len(buf) - pos < 0x40:
+        return False
+    ts = struct.unpack_from(">I", buf, pos + 4)[0]
+    if ts < 0x40 or ts > len(buf) - pos:
+        return False
+    return b"apple," in buf[pos : pos + ts]
+
+
+def _parse_android(raw: bytes) -> Optional[Tuple[int, int, int, int, int]]:
+    """Parse ANDROID! header v0..v4 -> (hver, k_off, k_len, r_off, r_len) or None."""
+    if len(raw) < 2 * PAGE or raw[:8] != b"ANDROID!":
+        return None
+    hver = struct.unpack_from("<I", raw, 40)[0]
+    ks = struct.unpack_from("<I", raw, 8)[0]
+    if hver <= 2:
+        page = struct.unpack_from("<I", raw, 36)[0]
+        rs = struct.unpack_from("<I", raw, 16)[0]
+        if page < 2048 or page > 16384 or (page & (page - 1)):
+            return None
+    elif hver <= 4:
+        page = PAGE
+        rs = struct.unpack_from("<I", raw, 12)[0]
+    else:
+        return None
+    ko = page
+    ro = page + align_to(ks, page)
+    if ks == 0 or ko + ks > len(raw) or ro > len(raw) or rs > len(raw) - ro:
+        return None
+    return hver, ko, ks, ro, rs
+
+
 def _parse_auxos_img(raw: bytes) -> Tuple[bytes, bytes, bytes, bool]:
     """Returns (kernel_raw, dtb, initrd, has_autoboot)."""
     if len(raw) < 4096 or raw[0:8] != b"ANDROID!":
@@ -798,6 +996,9 @@ def _parse_auxos_img(raw: bytes) -> Tuple[bytes, bytes, bytes, bool]:
     ksize, _, rsize, _, _, _, _, psize, hver = struct.unpack_from("<9I", raw, 8)
     if hver not in (0, 1, 2) or psize not in (2048, 4096):
         raise OfflineToolError(f"Unsupported AuxiliaryOS header v{hver} page={psize}.")
+    r_off = psize + align_to(ksize, psize)
+    if ksize < 1024 or rsize < 110 or rsize > 1024 * 1024 or psize + ksize > len(raw) or r_off + rsize > len(raw):
+        raise OfflineToolError("Invalid or truncated AuxiliaryOS kernel/ramdisk bounds.")
     k_region = raw[psize : psize + ksize]
     if k_region[:3] != b"\x1f\x8b\x08":
         raise OfflineToolError("AuxiliaryOS kernel is not gzip-compressed.")
@@ -814,16 +1015,17 @@ def _parse_auxos_img(raw: bytes) -> Tuple[bytes, bytes, bytes, bool]:
             break
     if dtb is None or dtb_off is None:
         raise OfflineToolError("Could not locate appended DTB in AuxiliaryOS kernel.")
-    kernel_raw = gzip.decompress(k_region[:dtb_off])
-    if len(kernel_raw) < 64 or kernel_raw[56:60] != b"ARMd":
-        raise OfflineToolError("Decompressed AuxiliaryOS kernel missing ARMd magic.")
-    r_off = psize + align_to(ksize, psize)
+    dtb_low = dtb.lower()
+    if b"piano" not in dtb_low and b"sm8750" not in dtb_low:
+        raise OfflineToolError("Appended DTB is not for Xiaomi Pad 8 Pro (piano / sm8750).")
+    kernel_raw = _inflate_single_gzip(k_region[:dtb_off], 48 * 1024 * 1024)
+    if kernel_raw is None or len(kernel_raw) < 64 or kernel_raw[56:60] != b"ARMd":
+        raise OfflineToolError("Decompressed AuxiliaryOS kernel gzip or ARMd magic check failed.")
     initrd = raw[r_off : r_off + rsize]
-    if not initrd.startswith((b"070701", b"070702")):
-        raise OfflineToolError("AuxiliaryOS ramdisk is not newc cpio.")
+    if not initrd.startswith((b"070701", b"070702")) or b"TRAILER!!!" not in initrd:
+        raise OfflineToolError("AuxiliaryOS ramdisk is not a valid newc cpio.")
     has_ab = b"etc/esysmgr/units/autoboot-windows.yaml" in initrd
     return kernel_raw, dtb, initrd, has_ab
-
 
 
 def inspect_sunuefi_split(raw: bytes) -> Tuple[Optional[Tuple[int, int, int, int, int, int]], str]:
@@ -860,12 +1062,14 @@ def inspect_sunuefi_split(raw: bytes) -> Tuple[Optional[Tuple[int, int, int, int
 
 
 UNSUPPORTED_IMPORT_MSG = (
-    "unsupported file (expected PIANO-UEFIv1 .uefi, official SunUEFI boot.img, "
-    "AuxiliaryOS .img, or a UEFI image with its own BootShim)"
+    "unsupported file (expected: 1) PIANO-UEFIv1 .uefi, 2) official SunUEFI boot.img or "
+    "SunUEFI-UEFI-Fastboot.img, 3) AuxiliaryOS .img, 4) UEFI image with its own BootShim, "
+    "raw or ANDROID!-wrapped)"
 )
 
 
-def inspect_uefi_bytes(raw: bytes) -> dict:
+def _detect_uefi(raw: bytes) -> Tuple[dict, dict]:
+    """Unified 4-format detector matching android-tools/uefi_pkg.h up_detect()."""
     res = {
         "valid": False,
         "source_format": "",
@@ -882,9 +1086,10 @@ def inspect_uefi_bytes(raw: bytes) -> dict:
         "sha256": sha256_hex(raw),
         "error": "",
     }
+    parts: dict = {}
     if len(raw) < 64:
         res["error"] = "File too small."
-        return res
+        return res, parts
 
     # 1. Native PIANO-UEFIv1
     if len(raw) >= PAGE + 64 and raw[0:16] == UEFI_MAGIC:
@@ -892,7 +1097,7 @@ def inspect_uefi_bytes(raw: bytes) -> dict:
             h = parse_uefi_pkg(raw)
         except OfflineToolError as exc:
             res["error"] = str(exc)
-            return res
+            return res, parts
         res.update(
             valid=True,
             source_format="piano_uefi",
@@ -906,67 +1111,119 @@ def inspect_uefi_bytes(raw: bytes) -> dict:
         if h.kind == KIND_AUXOS:
             i, il = h.params[5:]
             res.update(aux_autoboot_status(raw[i:i + il]))
-        return res
+        return res, parts
 
-    # 2. ANDROID! image: AuxiliaryOS (v0..v2) or official SunUEFI combined boot.img (v3/v4)
-    if len(raw) >= 2 * PAGE and raw[0:8] == b"ANDROID!":
-        hver = struct.unpack_from("<I", raw, 40)[0]
-        if hver in (0, 1, 2):
+    # 2. ANDROID! boot images
+    andr = _parse_android(raw)
+    if andr is not None:
+        hver, k_off, k_len, r_off, r_len = andr
+        if hver >= 3:
+            split, _ = inspect_sunuefi_split(raw)
+            if split:
+                s_off, s_n, f_off, f_n, a_off, a_n = split
+                res.update(
+                    valid=True, source_format="sunuefi_boot_img", kind="uefi_sunuefi",
+                    suggested_name="LINUX", suggested_icon="linux", suggested_accent="#f59e0b",
+                    payload_bytes=s_n + f_n + a_n,
+                )
+                parts = {"shim": raw[s_off : s_off + s_n], "fd": raw[f_off : f_off + f_n],
+                         "app": raw[a_off : a_off + a_n]}
+                return res, parts
+        if hver <= 2 and r_len >= 110 and raw[r_off : r_off + 6] in (b"070701", b"070702"):
             try:
                 kraw, dtb, initrd, _ = _parse_auxos_img(raw)
             except OfflineToolError as exc:
-                res["error"] = str(exc)
-                return res
+                res["error"] = f"{exc}; {UNSUPPORTED_IMPORT_MSG}"
+                return res, parts
             res.update(
-                valid=True,
-                source_format="auxos_img",
-                kind="auxos",
-                suggested_name="WINDOWS",
-                suggested_icon="windows",
-                suggested_accent="#38bdf8",
+                valid=True, source_format="auxos_img", kind="auxos",
+                suggested_name="WINDOWS", suggested_icon="windows", suggested_accent="#38bdf8",
                 **aux_autoboot_status(initrd),
                 payload_bytes=len(kraw) + len(dtb) + len(initrd),
             )
-            return res
-        split, err = inspect_sunuefi_split(raw)
-        if split:
-            res.update(
-                valid=True,
-                source_format="sunuefi_boot_img",
-                kind="uefi_sunuefi",
-                suggested_name="LINUX",
-                suggested_icon="linux",
-                suggested_accent="#f59e0b",
-                payload_bytes=split[1] + split[3] + split[5],
-            )
-            return res
-        res["error"] = f"{err}; {UNSUPPORTED_IMPORT_MSG}"
-        return res
+            parts = {"aux": (kraw, dtb, initrd)}
+            return res, parts
 
-    # 3. BootShim + UEFI FD (+ optional appended DTB), e.g. UniXNU / Project Mu builds
-    if 0x20000 <= len(raw) <= 0x1000000:
-        fvh_off = raw[:65536].find(b"_FVH")
-        if fvh_off != -1:
-            has_fdt = len(raw) > 0x100000 and raw[0x100000:].find(b"\xd0\x0d\xfe\xed") != -1
-            has_shim = fvh_off >= 0x80 and (struct.unpack_from("<I", raw, 0)[0] != 0 or struct.unpack_from("<I", raw, 4)[0] != 0)
+        k_seg = raw[k_off : k_off + k_len]
+        if k_len >= 18 and k_seg[:3] == b"\x1f\x8b\x08":
+            kp = _inflate_single_gzip(k_seg)
+            if kp is None:
+                res["error"] = f"ANDROID! kernel gzip stream is corrupt; {UNSUPPORTED_IMPORT_MSG}"
+                return res, parts
+        else:
+            kp = k_seg
+
+        fv_hit = _find_bootshim_fv(kp)
+        if fv_hit is not None:
+            shim_n, _ = fv_hit
             res["has_fvh"] = True
-            res["has_fdt"] = has_fdt
-            if has_shim and has_fdt:
-                res.update(valid=True, source_format="unixnu_bin", kind="uefi_raw",
-                           suggested_name="MACOS", suggested_icon="macos", suggested_accent="#60a5fa",
-                           payload_bytes=len(raw))
-                return res
-            if has_shim:
-                res.update(valid=True, source_format="uefi_bootshim_fd", kind="uefi_raw",
-                           suggested_name="UEFI", suggested_icon="uefi", suggested_accent="#a855f7",
-                           payload_bytes=len(raw))
-                return res
+            r_seg = raw[r_off : r_off + r_len]
+            if r_len >= 16 and r_seg[:16] == APP_MAGIC:
+                app_n = app_in_region(r_seg)
+                if not app_n:
+                    res["error"] = "SunUEFI fastboot ramdisk has invalid SUNUEFI-APPv1 header, SHA-256, or non-zero padding"
+                    return res, parts
+                if len(kp) - shim_n != UEFI_FD_3MB:
+                    res["error"] = "SunUEFI fastboot image kernel must hold BootShim + 3 MiB FD"
+                    return res, parts
+                res.update(
+                    valid=True, source_format="sunuefi_fastboot_img", kind="uefi_sunuefi",
+                    suggested_name="LINUX", suggested_icon="linux", suggested_accent="#f59e0b",
+                    payload_bytes=len(kp) + app_n,
+                )
+                parts = {"shim": kp[:shim_n], "fd": kp[shim_n:], "app": r_seg[:app_n]}
+                return res, parts
+            if len(kp) > RAW_UEFI_MAX:
+                res["error"] = "UEFI payload exceeds 32 MiB"
+                return res, parts
+            # Never ZERO_X0: x0 keeps the ABL FDT for ANDROID!-wrapped UEFI images.
+            res.update(
+                valid=True, source_format="android_uefi_img", kind="uefi_raw",
+                suggested_name="UEFI", suggested_icon="uefi", suggested_accent="#a855f7",
+                payload_bytes=len(kp),
+            )
+            parts = {"raw": kp, "flags": EF_PRESENT}
+            return res, parts
+
+        res["error"] = (
+            f"ANDROID! v{hver} image is not a supported UEFI/SunUEFI/AuxiliaryOS payload "
+            f"(stock Android boot images cannot be imported); {UNSUPPORTED_IMPORT_MSG}"
+        )
+        return res, parts
+
+    # 3. Raw BootShim + UEFI FD (+ optional internal / appended DTB)
+    if len(raw) <= RAW_UEFI_MAX:
+        fv_hit = _find_bootshim_fv(raw)
+        if fv_hit is not None:
+            shim_n, fv_len = fv_hit
+            res["has_fvh"] = True
+            if _is_unixnu(raw, shim_n, fv_len):
+                res.update(
+                    valid=True, source_format="unixnu_bin", kind="uefi_raw",
+                    suggested_name="MACOS", suggested_icon="macos", suggested_accent="#60a5fa",
+                    has_fdt=True, payload_bytes=len(raw),
+                )
+                parts = {"raw": raw, "flags": EF_PRESENT | EF_ZERO_X0}
+            else:
+                res.update(
+                    valid=True, source_format="uefi_bootshim_fd", kind="uefi_raw",
+                    suggested_name="UEFI", suggested_icon="uefi", suggested_accent="#a855f7",
+                    payload_bytes=len(raw),
+                )
+                parts = {"raw": raw, "flags": EF_PRESENT}
+            return res, parts
+        if len(raw) >= 0x20000 and raw[:65536].find(b"_FVH") != -1:
             res["error"] = ("UEFI FD without an embedded BootShim is not supported; "
                             "use an image that carries its own BootShim")
-            return res
+            return res, parts
 
     res["error"] = UNSUPPORTED_IMPORT_MSG
-    return res
+    return res, parts
+
+
+def inspect_uefi_bytes(raw: bytes) -> dict:
+    info, _ = _detect_uefi(raw)
+    return info
 
 
 def build_uefi_container(
@@ -978,7 +1235,7 @@ def build_uefi_container(
     direct_windows: Optional[bool] = None,
     windows_menu_seconds: Optional[int] = None,
 ) -> Tuple[bytes, dict]:
-    info = inspect_uefi_bytes(raw)
+    info, parts = _detect_uefi(raw)
     if not info["valid"]:
         raise OfflineToolError(f"Unsupported or corrupt UEFI/OS input: {info['error']}")
 
@@ -1018,47 +1275,49 @@ def build_uefi_container(
                 h.params, h.pogo_rel, h.pogo_bytes,
             )
             out = bytes(buf)
+        parse_uefi_pkg(out)
         return out, {**info, **meta, "bytes": len(out), "sha256": sha256_hex(out)}
 
     # Case 2: AuxiliaryOS .img
     if fmt == "auxos_img":
-        kraw, dtb, initrd, _ = _parse_auxos_img(raw)
+        kraw, dtb, initrd = parts["aux"]
         initrd = ensure_direct_windows_initrd(initrd) if mode is None else rewrite_aux_autoboot(initrd, mode)
         out = pack_aux_components(lz4_frame_compress(kraw), len(kraw), dtb, initrd, b"",
                                   final_name, final_icon, final_accent)
+        parse_uefi_pkg(out)
         return out, {**info, **aux_autoboot_status(initrd), **meta,
                      "bytes": len(out), "pogo_bytes": 0, "sha256": sha256_hex(out)}
 
-    # Case 3: Official SunUEFI combined boot.img (SUNUEFI-SPLITv1)
-    if fmt == "sunuefi_boot_img":
-        split, err = inspect_sunuefi_split(raw)
-        if not split:
-            raise OfflineToolError(err)
-        s_off, s_n, f_off, f_n, a_off, a_n = split
+    # Case 3: Official SunUEFI (combined boot.img or fastboot image)
+    if "app" in parts:
+        shim_b, fd_b, app_b = parts["shim"], parts["fd"], parts["app"]
         sf_off = PAGE
-        app_off = align_to(sf_off + s_n + f_n, PAGE)
-        total = align_to(app_off + a_n, PAGE)
+        app_off = align_to(sf_off + len(shim_b) + len(fd_b), PAGE)
+        total = align_to(app_off + len(app_b), PAGE)
         buf = bytearray(total)
-        buf[sf_off : sf_off + s_n] = raw[s_off : s_off + s_n]
-        buf[sf_off + s_n : sf_off + s_n + f_n] = raw[f_off : f_off + f_n]
-        buf[app_off : app_off + a_n] = raw[a_off : a_off + a_n]
+        buf[sf_off : sf_off + len(shim_b)] = shim_b
+        buf[sf_off + len(shim_b) : sf_off + len(shim_b) + len(fd_b)] = fd_b
+        buf[app_off : app_off + len(app_b)] = app_b
         write_uefi_pkg_header(
             buf, KIND_UEFI_SUNUEFI, EF_PRESENT, final_icon, final_accent, final_name,
-            (sf_off, s_n, f_n, app_off, a_n, 0, 0), 0, 0,
+            (sf_off, len(shim_b), len(fd_b), app_off, len(app_b), 0, 0), 0, 0,
         )
         out = bytes(buf)
+        parse_uefi_pkg(out)
         return out, {**info, **meta, "bytes": len(out), "pogo_bytes": 0, "sha256": sha256_hex(out)}
 
-    # Case 4: UEFI_RAW (unixnu_bin, uefi_bootshim_fd): payload already carries its BootShim
-    eflags = EF_PRESENT | (EF_ZERO_X0 if fmt == "unixnu_bin" else 0)
-    total = align_to(PAGE + len(raw), PAGE)
+    # Case 4: UEFI_RAW (android_uefi_img, uefi_bootshim_fd, unixnu_bin)
+    raw_pay = parts["raw"]
+    eflags = parts["flags"]
+    total = align_to(PAGE + len(raw_pay), PAGE)
     buf = bytearray(total)
-    buf[PAGE : PAGE + len(raw)] = raw
+    buf[PAGE : PAGE + len(raw_pay)] = raw_pay
     write_uefi_pkg_header(
         buf, KIND_UEFI_RAW, eflags, final_icon, final_accent, final_name,
-        (PAGE, len(raw), 0, 0, 0, 0, 0), 0, 0,
+        (PAGE, len(raw_pay), 0, 0, 0, 0, 0), 0, 0,
     )
     out = bytes(buf)
+    parse_uefi_pkg(out)
     return out, {**info, **meta, "bytes": len(out), "pogo_bytes": 0, "sha256": sha256_hex(out)}
 
 
@@ -1732,6 +1991,15 @@ def load_entry_from_file(
     if not p.is_file() and pdir and (pdir / spec_path).is_file():
         p = pdir / spec_path
     raw = ensure_regular_input_file(str(p), 128 * 1024 * 1024).read_bytes()
+    if len(raw) >= PAGE + 64 and raw[:16] == UEFI_MAGIC and direct_windows is None and windows_menu_seconds is None:
+        hdr = parse_uefi_pkg(raw)
+        name = validate_entry_name(opt_name) if opt_name else sanitize_name(hdr.default_name, "UEFI")
+        if name == "ANDROID":
+            raise OfflineToolError("Secondary entry cannot use reserved name 'ANDROID'.")
+        icon = parse_icon(opt_icon, hdr.icon_kind) if opt_icon else hdr.icon_kind
+        parsed_acc = parse_accent_hex(opt_accent) if opt_accent else 0
+        accent = parsed_acc or (ICON_ACCENTS[icon] if opt_icon else (hdr.accent_rgb or ICON_ACCENTS[icon]))
+        return LoadedEntry(data=raw, hdr=hdr, name=name, icon=icon, accent=accent)
     uefi_bytes, meta = build_uefi_container(
         raw,
         opt_name=opt_name,
@@ -1924,24 +2192,57 @@ def inspect_boot_image(data: bytes, pdir: Optional[Path] = None) -> dict:
     }
 
 
-def extract_stock_and_context(data: bytes) -> Tuple[bytes, str, Optional[SelectorCore], List[LoadedEntry], int, int]:
-    """From stock / MultiBoot v2 / SunUEFI image -> (stock, migrated_from, embedded_core, existing_entries, target, hidden)."""
+def _merge_auto_sunuefi(entries: List[LoadedEntry], auto: Optional[LoadedEntry]) -> List[dict]:
+    if auto is None:
+        return []
+    if any(e.hdr.payload_sha == auto.hdr.payload_sha for e in entries):
+        return []
+    if len(entries) >= MAX_ENTRIES - 1:
+        raise OfflineToolError(
+            "cannot auto-import SunUEFI LINUX entry: already at maximum 5 secondary entries; remove one entry first"
+        )
+    existing = {e.name.upper() for e in entries}
+    chosen = "LINUX"
+    for n in range(1, 10):
+        cand = "LINUX" if n == 1 else f"LINUX {n}"
+        if cand not in existing:
+            chosen = cand
+            break
+    data = auto.data
+    hdr = auto.hdr
+    if chosen != auto.name:
+        buf = bytearray(data)
+        write_uefi_pkg_header(
+            buf, hdr.kind, hdr.entry_flags, auto.icon, auto.accent, chosen,
+            hdr.params, hdr.pogo_rel, hdr.pogo_bytes,
+        )
+        data = bytes(buf)
+        hdr = parse_uefi_pkg(data)
+    entries.append(LoadedEntry(data=data, hdr=hdr, name=chosen, icon=auto.icon, accent=auto.accent))
+    return [{"name": chosen, "sha256": hdr.file_sha.hex()}]
+
+
+def extract_stock_and_context(data: bytes) -> Tuple[bytes, str, Optional[SelectorCore], List[LoadedEntry], int, int, Optional[LoadedEntry]]:
+    """From stock / MultiBoot v2 / SunUEFI image -> (stock, migrated_from, embedded_core, existing_entries, target, hidden, auto_sunuefi)."""
     if find_multiv2_meta(data):
         stock, meta, core, req_off = restore_multiv2_boot(data)
         entries = extract_loaded_entries_from_boot(data, meta)
         target, hmask = 0, 0
         if req_off >= 0:
             _, target, hmask, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
-        return stock, "PIANO-MULTIv2", core, entries, target, hmask
+        return stock, "PIANO-MULTIv2", core, entries, target, hmask, None
     leg_fmt, leg_stock = try_restore_legacy(data)
     if leg_fmt:
         if leg_stock is None:
             if leg_fmt == "UNSUPPORTED":
                 raise OfflineToolError("Unsupported legacy multiboot wrapper; flash the matching stock BOOT first.")
             raise OfflineToolError(f"Detected {leg_fmt} image, but its restore catalog verification failed.")
-        return leg_stock, leg_fmt, None, [], 0, 0
+        uefi_bytes, _ = build_uefi_container(data, opt_name="LINUX", opt_icon="linux", opt_accent="F59E0B")
+        hdr = parse_uefi_pkg(uefi_bytes)
+        auto = LoadedEntry(data=uefi_bytes, hdr=hdr, name="LINUX", icon=ICON_LINUX, accent=0xF59E0B)
+        return leg_stock, leg_fmt, None, [], 0, 0, auto
     parse_stock_boot(data)
-    return data, "stock", None, [], 0, 0
+    return data, "stock", None, [], 0, 0, None
 
 
 # ============================================================================
@@ -2023,7 +2324,7 @@ def cmd_install(args: argparse.Namespace) -> int:
     inp = ensure_regular_input_file(args.input, BOOT_BYTES)
     out = ensure_safe_output_path(args.output, [inp])
     pdir = resolve_payload_dir(args.payload_dir)
-    stock, migrated_from, embedded_core, previous_entries, prev_t, prev_h = extract_stock_and_context(inp.read_bytes())
+    stock, migrated_from, embedded_core, previous_entries, prev_t, prev_h, auto_sunuefi = extract_stock_and_context(inp.read_bytes())
 
     if pdir:
         core = load_selector_core_from_dir(pdir)
@@ -2054,12 +2355,17 @@ def cmd_install(args: argparse.Namespace) -> int:
                 windows_menu_seconds=args.windows_menu_seconds,
             )
         )
+    auto_imported = _merge_auto_sunuefi(loaded, auto_sunuefi)
 
     target = 1 if prev_t == 1 else 0
     hmask = 0
     new_ids = {entry.name.lower(): i for i, entry in enumerate(loaded, start=1)}
     for old_id, entry in enumerate(previous_entries, start=1):
         new_id = new_ids.get(entry.name.lower())
+        if new_id is None:
+            hits = [i for i, ne in enumerate(loaded, start=1) if ne.hdr.payload_sha == entry.hdr.payload_sha]
+            if len(hits) == 1:
+                new_id = hits[0]
         if new_id is None:
             continue
         if prev_t == old_id + 1:
@@ -2082,6 +2388,7 @@ def cmd_install(args: argparse.Namespace) -> int:
     res = inspect_boot_image(packed, pdir)
     res["operation"] = "install"
     res["migrated_from"] = migrated_from
+    res["auto_imported"] = auto_imported
     res["output"] = str(out)
     _print_result(res, args.json, "Packed PIANO-MULTIv2 BOOT")
     return 0
@@ -2091,7 +2398,7 @@ def cmd_add(args: argparse.Namespace) -> int:
     inp = ensure_regular_input_file(args.input, BOOT_BYTES)
     out = ensure_safe_output_path(args.output, [inp])
     pdir = resolve_payload_dir(args.payload_dir)
-    stock, migrated_from, embedded_core, entries, prev_t, prev_h = extract_stock_and_context(inp.read_bytes())
+    stock, migrated_from, embedded_core, entries, prev_t, prev_h, auto_sunuefi = extract_stock_and_context(inp.read_bytes())
     if len(entries) >= MAX_ENTRIES - 1:
         raise OfflineToolError(f"Already at maximum {MAX_ENTRIES} entries (Android + 5 UEFI/OS); remove one first.")
     core = load_selector_core_from_dir(pdir) if pdir else embedded_core
@@ -2104,12 +2411,14 @@ def cmd_add(args: argparse.Namespace) -> int:
         windows_menu_seconds=args.windows_menu_seconds,
     )
     entries.append(new_le)
+    auto_imported = _merge_auto_sunuefi(entries, auto_sunuefi)
     packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=prev_t, init_hidden=prev_h)
     write_file_verified(out, packed)
     res = inspect_boot_image(packed, pdir)
     res["operation"] = "add"
     res["added_entry"] = new_le.name
     res["migrated_from"] = migrated_from
+    res["auto_imported"] = auto_imported
     res["output"] = str(out)
     _print_result(res, args.json, f"Added Entry '{new_le.name}'")
     return 0

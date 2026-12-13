@@ -144,8 +144,10 @@ static uint32_t gz_crc32(GZ_CTX *c, const uint8_t *buf, size_t len) {
   for (size_t i = 0; i < len; ++i) crc = c->CrcTable[(crc ^ buf[i]) & 0xFFu] ^ (crc >> 8);
   return ~crc;
 }
-static int piano_gzip_inflate(const uint8_t *src, size_t src_len,
-                              uint8_t *dst, size_t dst_cap, size_t *out_len) {
+/* Inflate a single gzip member. *consumed (optional) receives the exact member length
+ * (header + deflate stream + 8-byte CRC32/ISIZE trailer); bytes after it are ignored. */
+static int piano_gzip_inflate_ex(const uint8_t *src, size_t src_len,
+                                 uint8_t *dst, size_t dst_cap, size_t *out_len, size_t *consumed) {
   if (!src || !dst || !out_len || src_len < 18u) return -100;
   if (src[0] != 0x1Fu || src[1] != 0x8Bu || src[2] != 0x08u) return -101;
   uint8_t flg = src[3];
@@ -188,10 +190,15 @@ static int piano_gzip_inflate(const uint8_t *src, size_t src_len,
       uint32_t ecrc = gz_rd32(src + tp), esz = gz_rd32(src + tp + 4u);
       if (esz != (uint32_t)(c->DstPos & 0xFFFFFFFFu)) rc = -112;
       else if (gz_crc32(c, dst, c->DstPos) != ecrc) rc = -113;
-      else *out_len = c->DstPos;
+      else { *out_len = c->DstPos; if (consumed) *consumed = tp + 8u; }
     }
   }
   free(c);
   return rc;
+}
+
+static int piano_gzip_inflate(const uint8_t *src, size_t src_len,
+                              uint8_t *dst, size_t dst_cap, size_t *out_len) {
+  return piano_gzip_inflate_ex(src, src_len, dst, dst_cap, out_len, NULL);
 }
 #endif

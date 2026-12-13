@@ -57,9 +57,9 @@ flowchart LR
 | 模块 | 能力说明 |
 | --- | --- |
 | **Pre-UEFI 选单 (`selector/`)** | 裸机 3200×2136 60fps 抗锯齿矢量 UI（自适应 2/3/4/5/6 卡片 Dark Horizontal Dock）；内置 EL1 1:1 MMU + 脏矩形突发刷新；支持 **音量键** 与 **Nanosic WN8030 原装磁吸键盘**（方向键 / `1..6` / `Enter` / `Esc`）；支持按住音量键在启动瞬间强制绕过直进策略与隐藏状态。 |
-| **统一载荷容器 (`PIANO-UEFIv1`)** | 256 B 自校验头 + 全量 SHA-256，按文件头精确识别并封装：原生 `.uefi`、SunUEFI 官方合体 `boot.img`、AuxiliaryOS `.img`（可选自动注入直进 Windows）、自带 BootShim 的 UEFI 镜像（Project Mu / EDK2 / UniXNU）。 |
-| **8 KiB 原子请求页 (`PIANO-NEXTv1` v2)** | 双页乒乓写入 + 单调递增序号 + IEEE CRC32；切换「下次开机目标」或「选单显示/隐藏（`HiddenMask`）」仅改写 4 KiB，耗时约 40 ms，断电自动回退旧页且无需重打包 96 MiB。 |
-| **原厂无损还原 (`PIANO-RSTRv1` v3)** | 打包前强制执行内存 96 MiB 逐字节往返自检；支持随时无损还原出与原厂 SHA-256 完全一致的 `boot`，并支持从 SunUEFI 官方 `SUNUEFI-SPLITv1` 合体 BOOT 无损迁移。 |
+| **统一载荷容器 (`PIANO-UEFIv1`)** | 256 B 自校验头 + 全量 SHA-256 + 内嵌 Pogo `NANO IC` 固件校验，精确识别 4 类导入格式：① 原生 `.uefi`；② 官方 SunUEFI 完整镜像（96 MiB `SUNUEFI-SPLITv1` 合体 `boot.img` 与独立 `SunUEFI-UEFI-Fastboot.img`）；③ AuxiliaryOS `.img`（`ANDROID!` v0–v2，兼容紧凑版及 96 MiB + AVBf 镜像，可选直进 Windows）；④ 自带 BootShim 的 UEFI 镜像（裸二进制或 `ANDROID!` 封装的 Project Mu / EDK2 / UniXNU，自动剥离 fastboot 外挂 DTB）。 |
+| **8 KiB 原子请求页 (`PIANO-NEXTv1` v2)** | 双页乒乓写入 + 单调递增序号 + IEEE CRC32；切换「下次开机目标」或「选单显示/隐藏（`HiddenMask`）」仅改写 4 KiB，耗时约 40 ms，断电自动回退旧页且无需重打包 96 MiB；重装或条目改名时按唯一 `payload_sha` 兜底保留目标与隐藏状态。 |
+| **原厂无损还原 (`PIANO-RSTRv1` v3)** | 打包前强制执行内存 96 MiB 逐字节往返自检；支持随时无损还原出与原厂 SHA-256 完全一致的 `boot`（即使 `/data` 空间已满也不阻断还原）；从官方 `SUNUEFI-SPLITv1`（含 `SUNUEFI-RSTRv1`）迁移时自动无损抽出并保留内置 `LINUX` 条目。 |
 | **Android 图形化 WebUI (`module/`)** | 兼容 KernelSU / SukiSU / Magisk：双阶段极速加载、后台异步实时进度条与终端日志流、导入暂存队列（不误刷 BOOT）、「开机方式」严格关联实装条目、A/B 槽位 OTA 自动检测与重启前预装到非活动槽位。 |
 | **PC 纯 Python 离线工具 (`tools/`)** | [piano_multiboot_offline.py](tools/piano_multiboot_offline.py) 零第三方依赖，仅做本地文件输入/输出（严禁访问任何设备节点），打包结果与 C 版 `piano-multiboot-repack` **96 MiB 逐字节 100% 一致**。 |
 
@@ -86,7 +86,7 @@ flowchart LR
 1. 确保设备已解锁 Bootloader，且 Android 已具备 KernelSU / SukiSU / Magisk 环境。
 2. 在模块管理器中刷入 `Piano-MultiBoot-Lite-v2.0.0.zip`。刷入过程**只安装模块文件，绝不修改 `boot`**。
 3. **重启一次 Android** 让模块生效，随后在模块管理器中打开 **WebUI**：
-   - 未安装态下点击 `+ 新增` 导入 `.uefi`、SunUEFI 官方 `boot.img`、AuxiliaryOS `.img` 或自带 BootShim 的 UEFI 镜像，选好后点 **「立即安装」**；
+   - 未安装态下点击 `+ 新增` 导入 `.uefi`、官方 SunUEFI（`boot.img` 或 `SunUEFI-UEFI-Fastboot.img`）、AuxiliaryOS `.img` 或自带 BootShim 的 UEFI 镜像（裸镜像或 `ANDROID!` 封装的 Project Mu / EDK2 / UniXNU），选好后点 **「立即安装」**；若当前已是官方 `SUNUEFI-SPLITv1`（含 `SUNUEFI-RSTRv1`）合体 BOOT，无需预先导入即可直接点击 **「立即升级」**，系统会自动无损迁移并保留内置 `LINUX` 条目；
    - 已安装态下可瞬时切换开机方式、一键显示/隐藏条目、增删或原地升级任意 UEFI、以及在系统 OTA 重启前一键预装到非活动槽位；
    - 在模块管理器中卸载本模块或点击 WebUI 底部 **「还原原厂 BOOT」** 均可无损恢复原厂引导。
 
@@ -191,7 +191,7 @@ bash tools/build_android_tools.sh
 python3 tools/prepare_pogo.py --download -o build/pogo_fw.lz4
 bash tools/package_release.sh
 
-# 运行自闭环测试套件（不依赖任何外部镜像；可选 PIANO_REAL_IMAGES_DIR 对真实镜像做识别检查）
+# 运行自闭环测试套件（不依赖任何外部镜像；可选 PIANO_REAL_IMAGES_DIR 对真实镜像做 C/Python 识别与逐字节对拍）
 bash tests/run_tests.sh
 ```
 
@@ -220,7 +220,7 @@ python3 tools/prepare_pogo.py --download -o pogo_fw.lz4
 2. **运行内核身份校验**：在 Android 端写入 `boot` 前会比对 `/proc/version` 与目标 `boot` 中的 GKI 内核横幅，防止 OTA 尚未重启时误操作。
 3. **无损往返自检**：每次打包均先在内存中执行 `PIANO-RSTRv1 v3` 完整 96 MiB 还原并与原厂镜像逐字节比对通过后才落盘，写盘后再执行全量读回校验。
 4. **如何恢复原厂**：
-   - 在 Android WebUI 点击 **「还原原厂 BOOT」**，或在 KernelSU / Magisk 中卸载模块；
+   - 在 Android WebUI 点击 **「还原原厂 BOOT」**（即使 `/data` 写满也不阻断分区还原），或在 KernelSU / Magisk 中卸载模块；
    - 或在电脑上运行 `python3 tools/piano_multiboot_offline.py restore -i <wrapped.img> -o stock_boot.img` 抽出逐字节一致的原厂镜像。
 
 ---

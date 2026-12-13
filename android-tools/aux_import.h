@@ -129,8 +129,8 @@ static struct aux_inspect_result inspect_aux_buffer(const uint8_t *buf, size_t l
   }
   uint32_t ksize = aux_le32(buf + 8), rsize = aux_le32(buf + 16);
   uint32_t psize = aux_le32(buf + 36), hver = aux_le32(buf + 40);
-  if (hver != 0u) {
-    snprintf(r.error, sizeof(r.error), "Not an AuxiliaryOS v0 image (header v%u — did you pick an Android boot.img?)", hver);
+  if (hver > 2u) {
+    snprintf(r.error, sizeof(r.error), "Not an AuxiliaryOS image (header v%u; expected v0..v2)", hver);
     return r;
   }
   if (psize != 2048u && psize != 4096u) {

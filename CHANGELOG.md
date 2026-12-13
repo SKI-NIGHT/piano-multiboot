@@ -6,6 +6,18 @@
 
 ## v2.0.0 (开发中)
 
+### 第二步：4 类统一导入、SunUEFI 自动迁移与容错增强
+
+- **4 类统一精确导入（C 端与 Python 端逐字节对齐，新增与升级共用同一入口）**：
+  1. **原生 `PIANO-UEFIv1`（`.uefi`）**：补齐内嵌 WN8030 Pogo 固件的 LZ4 解压 + `NANO IC` 头与累加校验和验证。
+  2. **官方 SunUEFI 完整镜像（`UEFI_SUNUEFI`）**：同时支持 96 MiB `SUNUEFI-SPLITv1` 合体镜像（无需 RSTRv1）与官方独立发布包 `SunUEFI-UEFI-Fastboot.img`（`ANDROID!` v0–v4，GZIP 单段解压抽出 BootShim + 3 MiB FD，丢弃流外高通 DTB，校验并裁剪 ramdisk 中的 `SUNUEFI-APPv1`）。
+  3. **AuxiliaryOS 镜像（`AUXOS`）**：C 端与 Python 端统一支持 `ANDROID!` v0–v2（含 96 MiB 零填充 + AVBf 分区镜像），剥除尾部填充，支持直启 Windows 配置。
+  4. **自带 BootShim 的第三方 UEFI 镜像（`UEFI_RAW`）**：同时支持裸 `[BootShim + UEFI FD (+ DTB)]` 与 `ANDROID!` v0–v4 封装（未压缩或 GZIP 压缩，如 Project Mu）。严格校验 `_FVH` 头与 `FvLength`，GZIP 流外高通 DTB 一律丢弃且绝不误置 `ZERO_X0`（仅未压缩 UniXNU 特征镜像置 `ZERO_X0`）。
+- **`SUNUEFI-SPLITv1` 迁移自动保留 LINUX 条目**：从官方 SunUEFI 合体 BOOT 升级至 MultiBoot v2 时自动提取并合并其中的 LINUX 条目（按 `payload_sha` 去重，重名自动避让为 `LINUX 2`，满 5 项明确报错）；`manager.sh reinstall` 写入后立即通过 `export-entries` 落盘到 `entries/` 与 `entries.conf`；修复 WebUI 在空暂存队列时无法点击「立即升级」的死锁问题。
+- **MULTIv2 重装 SHA-256 兜底映射**：改名同一载荷重打包时，若按名称未命中原启动目标或隐藏位，自动通过唯一 `payload_sha` 继承 `Target` 与 `HiddenMask`。
+- **`/data` 满盘（ENOSPC）还原容错**：`manager.sh` 的 `restore` / `start-op restore` / `restore-inactive` 在状态目录不可写或无剩余空间时仍可完成原厂 BOOT 还原，并清理 `install-state.json`。
+- 补充 `manager.sh` 待装列表对 `uefi_sunuefi` 徽章的识别，以及非 `.git` 目录下的测试换行符检查回退。
+
 ### 第一步：Lite 单轨精简（不兼容变更）
 
 - **刷模块不再写 BOOT**：`customize.sh` 只校验设备与架构、设置权限并初始化 `/data/adb/piano-multiboot`；删除音量键安装逻辑。所有 BOOT 写入统一由进系统后的 WebUI / `manager.sh` 完成。

@@ -1,16 +1,34 @@
 #!/system/bin/sh
 set -eu
 MODPATH=${0%/*}
-STATE_DIR=/data/adb/piano-multiboot
+STATE_DIR="${PIANO_STATE_DIR:-/data/adb/piano-multiboot}"
 ENTRIES_DIR="$STATE_DIR/entries"
 ENTRIES_CONF="$STATE_DIR/entries.conf"
 INSTALL_STATE="$STATE_DIR/install-state.json"
 INACTIVE_STATE="$STATE_DIR/inactive-install-state.json"
-OP_LOG="$STATE_DIR/op.log"
-OP_STATE="$STATE_DIR/op.state"
-OP_OUT="$STATE_DIR/op.out"
-OP_ERR="$STATE_DIR/op.err"
-OP_PID="$STATE_DIR/op.pid"
+FALLBACK_OP_DIR="${PIANO_FALLBACK_OP_DIR:-/dev/.piano-multiboot-op}"
+
+select_op_dir() {
+  if mkdir -p "$STATE_DIR" 2>/dev/null && ( : > "$STATE_DIR/.op-probe.$$" ) 2>/dev/null; then
+    rm -f "$STATE_DIR/.op-probe.$$" 2>/dev/null || true
+    printf '%s' "$STATE_DIR"
+    return 0
+  fi
+  if mkdir -p "$FALLBACK_OP_DIR" 2>/dev/null && ( : > "$FALLBACK_OP_DIR/.op-probe.$$" ) 2>/dev/null; then
+    rm -f "$FALLBACK_OP_DIR/.op-probe.$$" 2>/dev/null || true
+    printf '%s' "$FALLBACK_OP_DIR"
+    return 0
+  fi
+  printf '%s' "$STATE_DIR"
+  return 1
+}
+
+OP_DIR=$(select_op_dir) || true
+OP_LOG="$OP_DIR/op.log"
+OP_STATE="$OP_DIR/op.state"
+OP_OUT="$OP_DIR/op.out"
+OP_ERR="$OP_DIR/op.err"
+OP_PID="$OP_DIR/op.pid"
 
 json_escape() {
   printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r' '  '
@@ -78,12 +96,12 @@ fi
 op_log_init() {
   [ "$background_op" = true ] || return 0
   export PIANO_PROGRESS_LOG="$OP_LOG"
-  printf '%s|5|%s\n' "$(date +%H:%M:%S)" "$1" >> "$OP_LOG"
+  printf '%s|5|%s\n' "$(date +%H:%M:%S)" "$1" >> "$OP_LOG" 2>/dev/null || true
 }
 
 op_log() {
   [ "$background_op" = true ] || return 0
-  printf '%s|%s|%s\n' "$(date +%H:%M:%S)" "$1" "$2" >> "$OP_LOG"
+  printf '%s|%s|%s\n' "$(date +%H:%M:%S)" "$1" "$2" >> "$OP_LOG" 2>/dev/null || true
 }
 
 ui_print() { echo "$*" >&2; }
@@ -95,7 +113,7 @@ if [ "$slot" = "_a" ]; then
 else
   other_slot="_a"
 fi
-other_bootdev="/dev/block/by-name/boot$other_slot"
+other_bootdev="${PIANO_BOOT_DIR:-/dev/block/by-name}/boot$other_slot"
 
 repack="$MODPATH/bin/piano-multiboot-repack"
 request="$MODPATH/bin/piano-multiboot-request"
@@ -129,6 +147,7 @@ json_field_entries_arr() {
 
 emit_config_entries_json() {
   printf '['
+  [ -f "$ENTRIES_CONF" ] || { printf ']'; return 0; }
   _first=1
   _idx=0
   while IFS='|' read -r _k _nm _ic _ac _p || [ -n "$_k" ]; do
@@ -146,8 +165,11 @@ emit_config_entries_json() {
     fi
     _sz=$(stat -c %s "$_full" 2>/dev/null || echo 0)
     _kind=uefi_raw
-    if [ -f "$_full" ] && [ "$(od -An -tx1 -j32 -N4 "$_full" 2>/dev/null | tr -d ' \n')" = 04000000 ]; then
-      _kind=auxos
+    if [ -f "$_full" ]; then
+      case "$(od -An -tx1 -j32 -N4 "$_full" 2>/dev/null | tr -d ' \n')" in
+        02000000) _kind=uefi_sunuefi ;;
+        04000000) _kind=auxos ;;
+      esac
     fi
     [ "$_first" = 1 ] || printf ','
     _first=0
@@ -864,7 +886,10 @@ do_remove_entry() {
 }
 
 main() {
-piano_ensure_entries_conf "$STATE_DIR"
+case "$operation" in
+  restore|restore-inactive) piano_ensure_entries_conf "$STATE_DIR" 2>/dev/null || true ;;
+  *) piano_ensure_entries_conf "$STATE_DIR" ;;
+esac
 
 # Refresh again before any operation that consumes the installed entry list.
 case "$operation" in
@@ -967,14 +992,16 @@ case "$operation" in
     op_log_init "正在安装 / 同步 MultiBoot v2 至当前槽位 ($slot)"
     piano_check_unlocked
     out=$("$repack" install --device "$bootdev" --payload-dir "$payload" --entries-file "$ENTRIES_CONF" --require-running-kernel --execute)
-    printf '%s\n' "$out" > "$INSTALL_STATE"
+    printf '%s\n' "$out" > "$INSTALL_STATE" 2>/dev/null || true
+    # Sync entry cache immediately (e.g. persist auto-imported SunUEFI LINUX to entries/).
+    inspect_active_entries >/dev/null 2>&1 || true
     op_log 99 "当前槽位 ($slot) MultiBoot v2 写入并校验完成"
     emit_boot_op_result "$out"
     ;;
   install-inactive)
     op_log_init "正在预装 MultiBoot v2 至非活动槽位 ($other_slot)"
     piano_check_unlocked
-    [ -b "$other_bootdev" ] || { op_log -1 "找不到非活动槽位: $other_bootdev"; echo "找不到非活动槽位块设备: $other_bootdev" >&2; exit 1; }
+    [ -b "$other_bootdev" ] || { [ -n "${PIANO_BOOT_DIR:-}" ] && [ -f "$other_bootdev" ]; } || { op_log -1 "找不到非活动槽位: $other_bootdev"; echo "找不到非活动槽位块设备: $other_bootdev" >&2; exit 1; }
     sig=$(detect_ab_ota_signal)
     [ "$sig" != "in_progress" ] || { op_log -1 "OTA 正在后台写入中"; echo "OTA 正在后台写入非活动槽位，请等待系统提示重启后再执行！" >&2; exit 1; }
     tgt=menu
@@ -1002,13 +1029,13 @@ case "$operation" in
   restore-inactive)
     op_log_init "正在还原非活动槽位 ($other_slot) 原厂 BOOT"
     piano_check_unlocked
-    [ -b "$other_bootdev" ] || { op_log -1 "找不到非活动槽位"; echo "找不到非活动槽位块设备: $other_bootdev" >&2; exit 1; }
+    [ -b "$other_bootdev" ] || { [ -n "${PIANO_BOOT_DIR:-}" ] && [ -f "$other_bootdev" ]; } || { op_log -1 "找不到非活动槽位"; echo "找不到非活动槽位块设备: $other_bootdev" >&2; exit 1; }
     sig=$(detect_ab_ota_signal)
     [ "$sig" != "in_progress" ] || { echo "OTA 正在写入非活动槽位，已取消还原。" >&2; exit 1; }
     out=$("$repack" restore --device "$other_bootdev" --execute)
-    rm -f "$INACTIVE_STATE"
+    rm -f "$INACTIVE_STATE" 2>/dev/null || true
     restored_sha=$(json_field_str "$out" stock_sha256)
-    printf '%s:%s\n' "$other_slot" "$restored_sha" > "$STATE_DIR/seen-inactive-sha.txt"
+    ( printf '%s:%s\n' "$other_slot" "$restored_sha" > "$STATE_DIR/seen-inactive-sha.txt" ) 2>/dev/null || true
     op_log 99 "非活动槽位原厂 BOOT 还原完成"
     emit_boot_op_result "$out"
     ;;
@@ -1019,7 +1046,7 @@ case "$operation" in
     op_log_init "正在还原当前槽位 ($slot) 原厂 BOOT"
     piano_check_unlocked
     out=$("$repack" restore --device "$bootdev" --require-running-kernel --execute)
-    rm -f "$INSTALL_STATE"
+    rm -f "$INSTALL_STATE" 2>/dev/null || true
     op_log 99 "当前槽位 ($slot) 已还原为原厂 BOOT"
     emit_boot_op_result "$out"
     ;;
@@ -1031,28 +1058,49 @@ esac
 }
 run_locked() {
   if [ "$background_op" != true ]; then
-    flock -x 9
+    [ "${PIANO_NO_LOCK:-}" = 1 ] || flock -x 9
     main
     return
   fi
 
-  flock -xn 9 || { echo "有其他多系统操作正在执行，请稍后重试。" >&2; return 1; }
-  : > "$OP_LOG"
-  : > "$OP_OUT"
-  : > "$OP_ERR"
-  rm -f "$OP_PID"
-  printf 'running\n' > "$OP_STATE.tmp"
-  mv -f "$OP_STATE.tmp" "$OP_STATE"
+  [ "${PIANO_NO_LOCK:-}" = 1 ] || flock -xn 9 || { echo "有其他多系统操作正在执行，请稍后重试。" >&2; return 1; }
+  if ! ( : > "$OP_LOG" && : > "$OP_OUT" && : > "$OP_ERR" &&
+         rm -f "$OP_PID" && printf 'running\n' > "$OP_STATE.tmp" && mv -f "$OP_STATE.tmp" "$OP_STATE" ) 2>/dev/null; then
+    case "$operation" in
+      restore|restore-inactive)
+        # /data full or unwritable: run restore synchronously instead of aborting.
+        background_op=false
+        main
+        return
+        ;;
+      *)
+        echo "无法写入状态目录 ($OP_DIR)，请检查存储空间。" >&2
+        return 1
+        ;;
+    esac
+  fi
   (
     # Keep the inherited lock until the result is published.
     set +e
     (set -e; main) > "$OP_OUT" 2> "$OP_ERR"
-    printf 'done:%d\n' "$?" > "$OP_STATE.tmp"
-    mv -f "$OP_STATE.tmp" "$OP_STATE"
+    _rc=$?
+    printf 'done:%d\n' "$_rc" > "$OP_STATE.tmp" 2>/dev/null && mv -f "$OP_STATE.tmp" "$OP_STATE" 2>/dev/null || true
   ) </dev/null >/dev/null 2>&1 &
   worker=$!
-  printf '%s\n' "$worker" > "$OP_PID"
+  printf '%s\n' "$worker" > "$OP_PID" 2>/dev/null || true
   printf '{"operation":"start-op","started":true,"subop":"%s","pid":%s}\n' "$(json_escape "$operation")" "$worker"
 }
 
-run_locked 9>"$STATE_DIR/entries.lock"
+if ( : >> "$OP_DIR/entries.lock" ) 2>/dev/null; then
+  run_locked 9>"$OP_DIR/entries.lock"
+else
+  case "$operation" in
+    restore|restore-inactive)
+      PIANO_NO_LOCK=1 run_locked
+      ;;
+    *)
+      echo "无法创建操作锁 ($OP_DIR/entries.lock)，请检查存储空间。" >&2
+      exit 1
+      ;;
+  esac
+fi

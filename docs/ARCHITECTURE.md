@@ -122,9 +122,11 @@ Files accepted by `import-uefi` / `pack-uefi` (identical detection in C and Pyth
 
 | `source_format` | Input | Container kind |
 | --- | --- | --- |
-| `piano_uefi` | Native `PIANO-UEFIv1` `.uefi` | unchanged (metadata / AuxiliaryOS policy restamped) |
-| `sunuefi_boot_img` | Official SunUEFI combined `boot.img` (`SUNUEFI-SPLITv1`) | `UEFI_SUNUEFI` |
-| `auxos_img` | AuxiliaryOS `ANDROID!` v0..v2 image | `AUXOS` |
-| `uefi_bootshim_fd` / `unixnu_bin` | BootShim + UEFI FD (+ appended DTB for UniXNU, sets `ZERO_X0`) | `UEFI_RAW` |
+| `piano_uefi` | Native `PIANO-UEFIv1` `.uefi` (verifies embedded Pogo LZ4 + `NANO IC` checksum) | unchanged (metadata / AuxiliaryOS policy restamped) |
+| `sunuefi_boot_img` | Official SunUEFI combined `boot.img` (`SUNUEFI-SPLITv1`, no `RSTRv1` required) | `UEFI_SUNUEFI` |
+| `sunuefi_fastboot_img` | Official `SunUEFI-UEFI-Fastboot.img` (`ANDROID!` v0..v4, gzip BootShim+3 MiB FD + trailing DTB discarded, `SUNUEFI-APPv1` ramdisk) | `UEFI_SUNUEFI` |
+| `auxos_img` | AuxiliaryOS `ANDROID!` v0..v2 image (compact or 96 MiB zero-padded + AVBf) | `AUXOS` |
+| `android_uefi_img` | `ANDROID!` v0..v4 wrapped `[BootShim + UEFI FD]` (raw or gzip, trailing DTB discarded, never sets `ZERO_X0`), e.g. Project Mu | `UEFI_RAW` |
+| `uefi_bootshim_fd` / `unixnu_bin` | Raw `[BootShim + UEFI FD (+ DTB)]` (`unixnu_bin` sets `ZERO_X0` only on explicit UniXNU fingerprint / Apple DTB) | `UEFI_RAW` |
 
 No BootShim is bundled; raw FDs without an embedded BootShim are rejected.
