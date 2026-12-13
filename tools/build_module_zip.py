@@ -34,40 +34,22 @@ TEXT_EXTS = {".sh", ".prop", ".html", ".css", ".js", ".json", ".conf", ".md"}
 PAYLOAD_FILES = ("selector.bin", "pogo_fw.lz4", "policy.json")
 LZ4_FRAME_MAGIC = b"\x04\x22\x4d\x18"
 
-MODULE_NAME = "Piano 多系统引导助手 (Lite)"
-MODULE_DESC = (
-    "Xiaomi Pad 8 Pro (piano) 统一多系统 Pre-UEFI 引导 v2（内置 WN8030 键盘固件，不含第三方系统载荷；"
-    "在 WebUI 中导入 .uefi / SunUEFI / AuxiliaryOS / 自带 BootShim 的 UEFI 镜像；支持 1-6 条目、OTA 重装、无损还原）。"
-)
-
-
-def read_module_meta() -> tuple[str, str, str]:
-    ver, code, update_json = "0.0.0", "0", ""
+def read_module_meta() -> dict[str, str]:
+    meta: dict[str, str] = {}
     for line in (MOD / "module.prop").read_text(encoding="utf-8").splitlines():
-        if line.startswith("version="):
-            ver = line.split("=", 1)[1].strip()
-        elif line.startswith("versionCode="):
-            code = line.split("=", 1)[1].strip()
-        elif line.startswith("updateJson="):
-            update_json = line.split("=", 1)[1].strip()
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.split("=", 1)
+            meta[k.strip()] = v.strip()
     repo = os.environ.get("PIANO_GITHUB_REPO", "").strip()
     if repo:
-        update_json = f"https://github.com/{repo}/releases/latest/download/update.json"
-    return ver, code, update_json
+        meta["updateJson"] = f"https://github.com/{repo}/releases/latest/download/update.json"
+    return meta
 
 
 def render_module_prop() -> bytes:
-    ver, code, update_json = read_module_meta()
-    lines = [
-        "id=piano_multiboot",
-        f"name={MODULE_NAME}",
-        f"version={ver}",
-        f"versionCode={code}",
-        "author=PianoWoa",
-        f"description={MODULE_DESC}",
-    ]
-    if update_json:
-        lines.append(f"updateJson={update_json}")
+    meta = read_module_meta()
+    keys = ("id", "name", "version", "versionCode", "author", "description", "updateJson")
+    lines = [f"{k}={meta[k]}" for k in keys if meta.get(k)]
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
@@ -122,7 +104,7 @@ def stage_payload() -> Path:
 
 
 def main() -> int:
-    ver, _, _ = read_module_meta()
+    ver = read_module_meta()["version"]
     payload = stage_payload()
     out_zip = OUT / f"Piano-MultiBoot-Lite-v{ver}.zip"
     if out_zip.exists():
