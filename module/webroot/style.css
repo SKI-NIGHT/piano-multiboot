@@ -533,6 +533,27 @@ h2 { margin: 0; font-size: 15px; font-weight: 650; }
   background: var(--accent);
 }
 
+/* Unified volume-key return-to-menu hint (shown only when a default OS is selected) */
+.boot-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.boot-hint svg {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+  flex: 0 0 auto;
+}
+
 /* Action Buttons */
 .action-bar {
   display: grid;

@@ -12,16 +12,20 @@ const I18N = {
     navEntries: '条目管理',
     bootCapLbl: 'BOOT 分区空间 (96 MB)',
     bootTitle: '默认启动条目',
-    bootSub: '选择下次开机的默认引导方式（开机按住音量键可强制唤出选单）',
+    bootSub: '选择下次开机的默认启动项',
+    bootVolHint: '开机按住音量键可返回多系统选单并显示全部条目',
     gotoEntries: '管理条目 ›',
     gotoEntriesImport: '前往条目管理导入镜像',
     capStagedNote: '尚未写入 BOOT · 待安装队列已选 {count} 项（约 {size}），点击上方「立即安装」即可生效',
     capEmptyNote: '尚未安装多系统引导 · 点击下方「+ 新增」导入首个 UEFI / 系统镜像',
     optMenu: '多系统选单',
-    optMenuDesc: '5 秒自动进 Android · 按住音量键显示全部条目',
-    directPrefix: '直进 ',
-    directDesc: '开机按住音量键可回选单',
-    directHiddenDesc: '选单已隐藏（直进仍有效 · 按住音量键可显示）',
+    optMenuDesc: '5 秒自动进 Android',
+    routeDefaultPrefix: '默认 ',
+    tileKindAndroid: '原厂 Android GKI',
+    tileKindAuxos: 'AuxiliaryOS · Windows',
+    tileKindSunuefi: 'SunUEFI · Linux',
+    tileKindUefi: 'UEFI 镜像',
+    tileHiddenDesc: '选单中已隐藏（设为默认仍可直接启动）',
     saveOnly: '保存',
     saveReboot: '保存并重启',
     entriesTitle: '系统条目与 UEFI 管理',
@@ -174,16 +178,20 @@ const I18N = {
     navEntries: 'Entries',
     bootCapLbl: 'BOOT Partition Space (96 MB)',
     bootTitle: 'Default Boot Entry',
-    bootSub: 'Choose default boot behavior (hold a volume key at boot to force menu)',
+    bootSub: 'Choose what starts by default on next boot',
+    bootVolHint: 'Hold a volume key at boot to return to the multi-boot menu and show all entries',
     gotoEntries: 'Manage ›',
     gotoEntriesImport: 'Go to Entries to Import',
     capStagedNote: 'Not flashed yet · {count} staged ({size}). Tap Install Now above to write BOOT.',
     capEmptyNote: 'MultiBoot not installed yet · Tap "+ Add" below to import your first UEFI / OS image.',
     optMenu: 'Multi-Boot Menu',
-    optMenuDesc: 'Auto Android in 5s · Hold Volume key to reveal all',
-    directPrefix: 'Direct ',
-    directDesc: 'Hold Volume key at boot for menu',
-    directHiddenDesc: 'Hidden in menu (direct boot still works · hold Vol for all)',
+    optMenuDesc: 'Auto Android in 5s',
+    routeDefaultPrefix: 'Default ',
+    tileKindAndroid: 'Stock Android GKI',
+    tileKindAuxos: 'AuxiliaryOS · Windows',
+    tileKindSunuefi: 'SunUEFI · Linux',
+    tileKindUefi: 'UEFI Image',
+    tileHiddenDesc: 'Hidden in menu (still starts directly as default)',
     saveOnly: 'Save',
     saveReboot: 'Save & Reboot',
     entriesTitle: 'OS Entries & Unified UEFI Manager',
@@ -497,15 +505,25 @@ function entrySourceText(entry) {
   return entry.source_label || '';
 }
 
+function bootTileDesc(entry) {
+  if (entry.hidden) return t('tileHiddenDesc');
+  if (entry.kind === 'android') return t('tileKindAndroid');
+  if (entry.kind === 'auxos') return t('tileKindAuxos');
+  if (entry.kind === 'uefi_sunuefi') return t('tileKindSunuefi');
+  return t('tileKindUefi');
+}
+
 function renderBootModes(st) {
   const grid = $('mode-grid');
   grid.innerHTML = '';
   const live = installedEntries(st);
   const actionBar = $('boot-action-bar');
+  const volHint = $('boot-vol-hint');
 
   /* Boot mode list is strictly bound to entries actually installed in BOOT */
   if (!st || !st.wrapped || live.length === 0) {
     if (actionBar) actionBar.classList.add('hidden');
+    if (volHint) volHint.classList.add('hidden');
     const empty = document.createElement('div');
     empty.className = 'mode-empty';
     empty.innerHTML =
@@ -533,6 +551,7 @@ function renderBootModes(st) {
   if (selectedTarget !== 'menu' && !live.some((e) => ('entry:' + e.id) === selectedTarget)) {
     selectedTarget = 'menu';
   }
+  if (volHint) volHint.classList.toggle('hidden', selectedTarget === 'menu');
 
   const disabled = busy || !st.wrapped;
 
@@ -569,8 +588,7 @@ function renderBootModes(st) {
   grid.appendChild(makeTile('menu', 'menu', t('optMenu'), t('optMenuDesc'), false));
   live.forEach((e) => {
     const tKey = 'entry:' + e.id;
-    const desc = e.hidden ? t('directHiddenDesc') : t('directDesc');
-    grid.appendChild(makeTile(tKey, e.icon, t('directPrefix') + e.name, desc, !!e.hidden));
+    grid.appendChild(makeTile(tKey, e.icon, e.name, bootTileDesc(e), !!e.hidden));
   });
 }
 
@@ -727,7 +745,7 @@ function renderState() {
   if (st) {
     if (!st.wrapped) routeTxt = t('routeNone');
     else if (st.target === 0 || st.target_name === 'menu') routeTxt = t('routeMenu');
-    else routeTxt = t('directPrefix') + String(st.target_name || '').toUpperCase();
+    else routeTxt = t('routeDefaultPrefix') + String(st.target_name || '').toUpperCase();
   }
   $('chip-route').textContent = routeTxt;
   const tabBadge = $('tab-entries-badge');
@@ -1011,6 +1029,11 @@ function applyHeavyDelta(res, action) {
   if (action === 'install-inactive' || action === 'restore-inactive') return false;
   if (res.operation === 'restore' || action === 'restore') {
     curStatus.wrapped = false;
+    curStatus.partial = false;
+    curStatus.foreign_wrapper = false;
+    curStatus.foreign_restorable = false;
+    curStatus.same_core = false;
+    curStatus.same_entries = true;
     curStatus.entries = [];
     curStatus.entry_count = 0;
     curStatus.hidden_mask = 0;
@@ -1024,10 +1047,22 @@ function applyHeavyDelta(res, action) {
   }
   if (res.wrapped) {
     curStatus.wrapped = true;
-    if (action !== 'windows-direct-entry') curStatus.same_core = true;
-    else if (res.config_synced === false) curStatus.same_core = false;
+    curStatus.partial = false;
+    curStatus.foreign_wrapper = false;
+    curStatus.foreign_restorable = false;
+    if (action !== 'windows-direct-entry') {
+      curStatus.same_core = true;
+      curStatus.same_entries = true;
+      curStatus.same_selector = true;
+      curStatus.same_pogo = true;
+    } else {
+      curStatus.same_entries = res.config_synced !== false;
+      if (res.config_synced === false) curStatus.same_core = false;
+    }
     if (curStatus.ota_state === 'not_installed' || curStatus.ota_state === 'post_reboot_ota' || curStatus.ota_state === 'migrate_multiboot') {
       curStatus.ota_state = 'none';
+    } else if (curStatus.other_wrapped && curStatus.ota_state === 'pre_reboot_ota_patched') {
+      curStatus.ota_state = 'pre_reboot_ota_stale';
     }
   }
   if (typeof res.entry_count === 'number') curStatus.entry_count = res.entry_count;
@@ -1039,8 +1074,11 @@ function applyHeavyDelta(res, action) {
   if (typeof res.target_name === 'string') curStatus.target_name = res.target_name;
   if (typeof res.boot_used_bytes === 'number') curStatus.boot_used_bytes = res.boot_used_bytes;
   if (typeof res.boot_free_bytes === 'number') curStatus.boot_free_bytes = res.boot_free_bytes;
+  if (typeof res.boot_max_bytes === 'number') curStatus.boot_max_bytes = res.boot_max_bytes;
   if (Array.isArray(res.entries) && res.entries.length > 0) curStatus.entries = res.entries;
-  return false; // Refresh cache and component status after rewriting BOOT.
+  /* Active-slot BOOT ops already perform full 96 MiB readback verification inside
+   * the progress modal and return the authoritative state; skip redundant second scan. */
+  return !!res.wrapped;
 }
 
 async function runStagedOp(action, args, okMsg) {

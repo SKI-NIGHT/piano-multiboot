@@ -90,11 +90,17 @@
         <div class="sec-head">
           <div>
             <h2 data-i18n="bootTitle">默认启动条目</h2>
-            <p class="sec-sub" data-i18n="bootSub">选择下次开机的默认引导方式（开机按住音量键可强制唤出选单）</p>
+            <p class="sec-sub" data-i18n="bootSub">选择下次开机的默认启动项</p>
           </div>
           <button id="btn-goto-entries" class="text-btn" type="button" data-i18n="gotoEntries">管理条目 ›</button>
         </div>
         <div id="mode-grid" class="mode-grid" role="radiogroup"></div>
+        <div id="boot-vol-hint" class="boot-hint hidden" role="note">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
+          </svg>
+          <span data-i18n="bootVolHint">开机按住音量键可返回多系统选单</span>
+        </div>
         <div class="action-bar" id="boot-action-bar">
           <button id="btn-save" class="btn ghost" type="button" data-i18n="saveOnly">保存</button>
           <button id="btn-reboot" class="btn primary" type="button" data-i18n="saveReboot">保存并重启</button>
