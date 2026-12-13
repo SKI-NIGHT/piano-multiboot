@@ -6,30 +6,11 @@
 
 ## v2.0.0 (2026-12-13)
 
-### WebUI 双页重构与体验优化
-- **双页导航结构**：拆分为 **「启动选择」**（默认首页，专注日常切换默认启动项）与 **「条目管理」**（独立管理页，集成 96 MB 容量总览、条目增删/隐藏/升级与还原原厂 BOOT）。
-- **平板横竖屏自适应布局**：横屏平板采用顶栏三段合一与左右双栏分屏（单屏完整呈现无需滚动），竖屏平板采用双列对称启动卡片网格，兼顾窄分屏与磁吸键盘触控板悬停反馈。
-- **交互细节打磨**：
-  - 启动卡片去掉冗余「直进」前缀并按系统类型显示清晰副标题；仅在选择具体默认系统时展示统一的「开机logo出现后按任意音量键可进入多系统选单」提示；
-  - 进度弹窗内已完成完整 96 MiB 写入与读回校验，关闭弹窗后不再重复二次全盘校验；
-  - 弹窗关闭加入防点穿保护与显式隐藏/显示条目名 Toast，彻底避免连点「完成」误触下层按钮。
-
-### 4 类统一精确导入（C 端与 Python 离线端逐字节一致）
-1. **原生 `PIANO-UEFIv1`（`.uefi`）**：补齐内嵌 WN8030 键盘固件的 LZ4 解压与 `NANO IC` 头/校验和验证。
-2. **官方 SunUEFI 完整镜像**：同时支持 96 MiB `SUNUEFI-SPLITv1` 合体 `boot.img` 与官方独立 `SunUEFI-UEFI-Fastboot.img`（自动剥离 GZIP 流外高通 DTB 并校验 `SUNUEFI-APPv1`）。
-3. **AuxiliaryOS 镜像（`AUXOS`）**：统一支持 `ANDROID!` v0–v2（兼容紧凑版与 96 MiB + AVBf 分区镜像），支持直启 Windows 配置。
-4. **自带 BootShim 的第三方 UEFI 镜像（`UEFI_RAW`）**：同时支持裸二进制与 `ANDROID!` v0–v4 封装（如 Project Mu / EDK2 / UniXNU），自动剥离 fastboot 外挂 DTB 并严格区分 `ZERO_X0` 标志。
-
-### 无损迁移与容错保护
-- **官方 SunUEFI 一键迁移自动保留 `LINUX`**：升级 `SUNUEFI-SPLITv1`（含 `SUNUEFI-RSTRv1`）时自动抽出并保留内置 `LINUX` 条目（支持空暂存列表直接升级、按 `payload_sha` 去重、重名避让并当场同步本地缓存）。
-- **重装状态继承**：`PIANO-MULTIv2` 重装或条目改名时，按唯一 `payload_sha` 兜底保留启动目标与隐藏状态。
-- **`/data` 满盘（`ENOSPC`）还原容错**：存储空间不足或状态目录不可写时仍可顺利完成原厂 BOOT 无损还原并清理安装状态。
-- **模块在线更新检测**：`module.prop` 接入 GitHub Releases 官方 `updateJson`，支持 KernelSU / SukiSU / Magisk 原生检测更新。
-
-### 纯 Lite 单轨制精简（不兼容变更）
-- **刷模块不再写 BOOT**：`customize.sh` 仅安装模块文件并初始化目录，所有 BOOT 写入统一在进系统后通过 WebUI / CLI 执行。
-- **移除内置预设与内置 BootShim**：不再发布 Dual / Quad 打包与内置预设，不再内置 `bootshim.bin`（拒绝无 BootShim 的裸 `.fd`），移除局部更新及旧过渡格式（`PIANO-MULTIv1` / `PIANO-DUALv1` 等旧格式请先刷回同版本原厂 BOOT）。
-- Lite 模块 ZIP、PC 离线工具包与 ARM64 CLI 均统一配齐 `pogo_fw.lz4` 与 `policy.json`；卸载模块仅还原 `PIANO-MULTIv2` 引导，不误动外部引导。
+- **纯 Lite 单轨制（不兼容变更）**：刷入模块不再写入 BOOT；移除 Dual / Quad 预设、内置 BootShim、局部更新及早期过渡格式（`PIANO-MULTIv1` / `PIANO-DUALv1` 等旧格式请先刷回同版本原厂 BOOT）。
+- **4 类统一导入**：支持 `.uefi`、官方 SunUEFI（合体 `boot.img` / `SunUEFI-UEFI-Fastboot.img`）、AuxiliaryOS（`ANDROID!` v0–v2）及自带 BootShim 的第三方 UEFI（如 Project Mu / EDK2 / UniXNU），C 端与 PC Python 工具逐字节一致。
+- **SunUEFI 无损迁移**：从官方 `SUNUEFI-SPLITv1` 升级时自动保留并导入内置 `LINUX` 条目。
+- **WebUI 双页重构与平板适配**：拆分为「启动选择」（默认首页）与「条目管理」两页，适配平板横竖屏分屏布局；优化弹窗防点穿与校验流程，避免重复扫描 BOOT。
+- **容错与在线更新**：重装或改名条目按校验和保留启动目标与隐藏状态；`/data` 满盘时仍可无损还原原厂 BOOT；新增 GitHub 官方 `updateJson` 模块更新检测。
 
 ## v1.2.0 (2026-12-12)
 
