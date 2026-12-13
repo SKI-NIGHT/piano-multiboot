@@ -128,6 +128,8 @@ const I18N = {
     working: '正在处理，请勿断电…',
     savedOk: '启动方式已保存',
     hiddenOk: '已更新选单显示状态',
+    hiddenEntryOk: '已隐藏 {name}（开机选单中不显示）',
+    shownEntryOk: '已恢复显示 {name}',
     addedOk: '已添加新条目并写入 BOOT',
     upgradedOk: '条目 UEFI 已升级完成',
     removedOk: '已移除条目并释放 BOOT 空间',
@@ -280,6 +282,8 @@ const I18N = {
     working: 'Processing, keep device powered…',
     savedOk: 'Boot mode saved',
     hiddenOk: 'Menu visibility updated',
+    hiddenEntryOk: 'Hidden {name} from boot menu',
+    shownEntryOk: 'Showing {name} in boot menu',
     addedOk: 'Entry added and written to BOOT',
     upgradedOk: 'Entry UEFI upgraded',
     removedOk: 'Entry removed and BOOT space freed',
@@ -805,6 +809,12 @@ function renderState() {
  * Unified Progress & Live Log Runner for ALL BOOT-modifying operations
  * ============================================================================ */
 let progRunning = false;
+let pendingPostOpRefresh = false;
+let modalGuardUntil = 0;
+
+function armModalCloseGuard(ms = 500) {
+  modalGuardUntil = Math.max(modalGuardUntil, Date.now() + ms);
+}
 
 function renderOpLogLines(lines, extraLine) {
   const box = $('prog-log');
@@ -880,7 +890,12 @@ function summarizeBootResult(res, fallbackMsg) {
 
 function closeProgressModal() {
   if (progRunning) return;
+  armModalCloseGuard(500);
   $('progress-modal').classList.add('hidden');
+  if (pendingPostOpRefresh) {
+    pendingPostOpRefresh = false;
+    refresh(false);
+  }
 }
 
 function applyRequestDelta(res) {
@@ -950,6 +965,7 @@ async function runStagedOp(action, args, okMsg) {
 
 async function runBootOp({ title, okMsg, action, args = [], skipRefresh = false }) {
   progRunning = true;
+  pendingPostOpRefresh = false;
   setBusy(true);
   $('prog-title').textContent = title;
   setProgVisual('running', 5, t('progInit'));
@@ -971,7 +987,7 @@ async function runBootOp({ title, okMsg, action, args = [], skipRefresh = false 
       setProgVisual('ok', 100, okMsg);
       showToast(okMsg, 'ok');
       setBusy(false);
-      if (!skipRefresh && !deltaComplete) refresh(false);
+      pendingPostOpRefresh = !skipRefresh && !deltaComplete;
       return res;
     }
     const deadline = Date.now() + 180000;
@@ -1000,7 +1016,7 @@ async function runBootOp({ title, okMsg, action, args = [], skipRefresh = false 
         setProgVisual('ok', 100, okMsg);
         showToast(okMsg, 'ok');
         setBusy(false);
-        if (!skipRefresh && !deltaComplete) refresh(false);
+        pendingPostOpRefresh = !skipRefresh && !deltaComplete;
         return res;
       }
       if (p && p.state === 'error') {
@@ -1027,11 +1043,13 @@ async function runBootOp({ title, okMsg, action, args = [], skipRefresh = false 
  * Instant Show / Hide (8 KiB atomic write, ~40 ms, no modal needed!)
  * ============================================================================ */
 async function toggleEntryHidden(entry) {
+  if (Date.now() < modalGuardUntil) return;
+  const nextHidden = !entry.hidden;
   setBusy(true);
   try {
-    const res = await execAction('set-hidden', String(entry.id), entry.hidden ? '0' : '1');
+    const res = await execAction('set-hidden', String(entry.id), nextHidden ? '1' : '0');
     applyRequestDelta(res);
-    showToast(t('hiddenOk'), 'ok');
+    showToast(fmt(nextHidden ? 'hiddenEntryOk' : 'shownEntryOk', { name: entry.name }), 'ok');
     if (curStatus && curStatus.other_wrapped) refresh(false);
   } catch (e) {
     showToast(e.message || t('failed'), 'err');
@@ -1129,6 +1147,7 @@ function openAddModal() {
 }
 
 function closeAddModal() {
+  armModalCloseGuard(350);
   $('add-modal').classList.add('hidden');
 }
 
@@ -1200,6 +1219,7 @@ async function openWindowsDirectSettings(entry) {
 }
 
 function closeUpgradeModal() {
+  armModalCloseGuard(350);
   $('upgrade-modal').classList.add('hidden');
   upgTarget = null;
 }
@@ -1264,6 +1284,7 @@ function openPicker(dir, onSelect) {
 }
 
 function closePicker() {
+  armModalCloseGuard(350);
   $('picker-modal').classList.add('hidden');
 }
 
@@ -1333,6 +1354,7 @@ function openConfirm(title, body, fn) {
 }
 
 function closeConfirm() {
+  armModalCloseGuard(350);
   $('confirm-modal').classList.add('hidden');
   pendingModalFn = null;
 }
@@ -1417,6 +1439,13 @@ function triggerInstallInactive() {
     });
   });
 }
+
+document.addEventListener('click', (e) => {
+  if (Date.now() < modalGuardUntil) {
+    e.stopPropagation();
+    e.preventDefault();
+  }
+}, true);
 
 document.addEventListener('DOMContentLoaded', () => {
   $('btn-lang').addEventListener('click', () => { lang = lang === 'zh' ? 'en' : 'zh'; applyI18n(); });
@@ -1545,8 +1574,16 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   /* Progress Modal Close */
-  $('prog-close').addEventListener('click', closeProgressModal);
-  $('progress-modal').addEventListener('click', (e) => { if (e.target === $('progress-modal')) closeProgressModal(); });
+  $('prog-close').addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeProgressModal();
+  });
+  $('progress-modal').addEventListener('click', (e) => {
+    if (e.target === $('progress-modal')) {
+      e.stopPropagation();
+      closeProgressModal();
+    }
+  });
 
   /* Confirm Modal */
   $('modal-cancel').addEventListener('click', closeConfirm);
