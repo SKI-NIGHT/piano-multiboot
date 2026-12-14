@@ -369,13 +369,17 @@ def request_crc32(record: bytes | bytearray) -> int:
     return zlib.crc32(buf) & 0xFFFFFFFF
 
 
-def _parse_one_request_page(page: bytes, generation: bytes, entry_count: int) -> Optional[Tuple[int, int, int]]:
+REQ_FLAG_USB_CHARGER = 1 << 0
+REQ_FLAG_MASK = REQ_FLAG_USB_CHARGER
+
+
+def _parse_one_request_page(page: bytes, generation: bytes, entry_count: int) -> Optional[Tuple[int, int, int, int]]:
     if len(page) < 64 or not any(generation):
         return None
     if page[0:16] != REQUEST_MAGIC or page[40:56] != generation:
         return None
     ver, rec_sz, seq, target, stored_crc = struct.unpack_from("<IIQII", page, 16)
-    if ver not in (1, 2) or rec_sz != 64 or target > entry_count:
+    if ver not in (1, 2, 3) or rec_sz != 64 or target > entry_count:
         return None
     if stored_crc != request_crc32(page):
         return None
@@ -383,41 +387,49 @@ def _parse_one_request_page(page: bytes, generation: bytes, entry_count: int) ->
         if any(page[56:64]):
             return None
         hmask = 0
-    else:
+        rflags = 0
+    elif ver == 2:
         hmask, rsv = struct.unpack_from("<II", page, 56)
         if rsv != 0:
             return None
         hmask &= ~1
-    if seq == 0 and (target != 0 or hmask != 0):
+        rflags = 0
+    else:
+        hmask, rflags = struct.unpack_from("<II", page, 56)
+        if rflags & ~REQ_FLAG_MASK:
+            return None
+        hmask &= ~1
+    if seq == 0 and (target != 0 or hmask != 0 or rflags != 0):
         return None
-    return (seq, target, hmask & ((1 << entry_count) - 1))
+    return (seq, target, hmask & ((1 << entry_count) - 1), rflags & REQ_FLAG_MASK)
 
 
-def read_request_pages(pages: bytes, generation: bytes, entry_count: int = MAX_ENTRIES) -> Tuple[int, int, int, int]:
-    """Returns (sequence, target, hidden_mask, active_page_index)."""
+def read_request_pages(pages: bytes, generation: bytes, entry_count: int = MAX_ENTRIES) -> Tuple[int, int, int, int, int]:
+    """Returns (sequence, target, hidden_mask, request_flags, active_page_index)."""
     if not 1 <= entry_count <= MAX_ENTRIES:
-        return (0, 0, 0, -1)
+        return (0, 0, 0, 0, -1)
     p0 = _parse_one_request_page(pages[0:PAGE], generation, entry_count)
     p1 = _parse_one_request_page(pages[PAGE : 2 * PAGE], generation, entry_count)
     if p0 is None and p1 is None:
-        return (0, 0, 0, -1)
+        return (0, 0, 0, 0, -1)
     if p0 is None:
-        return (p1[0], p1[1], p1[2], 1)  # type: ignore[index]
+        return (p1[0], p1[1], p1[2], p1[3], 1)  # type: ignore[index]
     if p1 is None:
-        return (p0[0], p0[1], p0[2], 0)
+        return (p0[0], p0[1], p0[2], p0[3], 0)
     if p0[0] == p1[0]:
-        if p0[1] != p1[1] or p0[2] != p1[2]:
-            return (0, 0, 0, -1)
-        return (p0[0], p0[1], p0[2], 0)
-    return (p1[0], p1[1], p1[2], 1) if p1[0] > p0[0] else (p0[0], p0[1], p0[2], 0)
+        if p0[1] != p1[1] or p0[2] != p1[2] or p0[3] != p1[3]:
+            return (0, 0, 0, 0, -1)
+        return (p0[0], p0[1], p0[2], p0[3], 0)
+    return (p1[0], p1[1], p1[2], p1[3], 1) if p1[0] > p0[0] else (p0[0], p0[1], p0[2], p0[3], 0)
 
 
-def make_request_page_v2(generation: bytes, seq: int, target: int, hidden_mask: int) -> bytes:
+def make_request_page_v2(generation: bytes, seq: int, target: int, hidden_mask: int, request_flags: int = 0) -> bytes:
+    rf = request_flags & REQ_FLAG_MASK
     page = bytearray(PAGE)
     page[0:16] = REQUEST_MAGIC
-    struct.pack_into("<IIQI", page, 16, 2, 64, seq, target)
+    struct.pack_into("<IIQI", page, 16, 3 if rf else 2, 64, seq, target)
     page[40:56] = generation[:16]
-    struct.pack_into("<II", page, 56, hidden_mask & ~1, 0)
+    struct.pack_into("<II", page, 56, hidden_mask & ~1, rf)
     struct.pack_into("<I", page, 36, request_crc32(page))
     return bytes(page)
 
@@ -1766,6 +1778,7 @@ def build_multiv2_boot(
     *,
     init_target: int = 0,
     init_hidden: int = 0,
+    init_flags: int = 0,
 ) -> Tuple[bytes, int, bytes]:
     """Packs 96 MiB PIANO-MULTIv2 image and enforces mandatory in-memory lossless roundtrip check.
     Returns (packed_bytes, boot_used_bytes, bundle_sha).
@@ -1858,8 +1871,9 @@ def build_multiv2_boot(
         raise OfflineToolError(f"Requested boot target {init_target} exceeds entry count {entry_count}.")
     valid_hmask = ((1 << entry_count) - 1) & ~1
     final_h = init_hidden & valid_hmask
-    init_seq = 1 if (init_target or final_h) else 0
-    rp = make_request_page_v2(bundle_sha[:16], init_seq, init_target, final_h)
+    final_f = init_flags & REQ_FLAG_MASK
+    init_seq = 1 if (init_target or final_h or final_f) else 0
+    rp = make_request_page_v2(bundle_sha[:16], init_seq, init_target, final_h, final_f)
     out[PAGE + req_off : PAGE + req_off + PAGE] = rp
     out[PAGE + req_off + PAGE : PAGE + req_off + 2 * PAGE] = rp
 
@@ -2102,9 +2116,9 @@ def inspect_boot_image(data: bytes, pdir: Optional[Path] = None) -> dict:
         stock, meta, core, req_off = restore_multiv2_boot(data)
         si = parse_stock_boot(stock)
         krel = extract_kernel_release(stock, si.kernel_bytes)
-        seq, target, hmask, active_pg = (0, 0, 0, -1)
+        seq, target, hmask, rflags, active_pg = (0, 0, 0, 0, -1)
         if req_off >= 0:
-            seq, target, hmask, active_pg = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
+            seq, target, hmask, rflags, active_pg = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
         k = memoryview(data)[PAGE:]
         elist = []
         for e in meta.entries:
@@ -2141,6 +2155,7 @@ def inspect_boot_image(data: bytes, pdir: Optional[Path] = None) -> dict:
             "target": target,
             "target_name": target_to_name(target, [e.name for e in meta.entries]),
             "hidden_mask": hmask,
+            "usb_charger_mode": bool(rflags & REQ_FLAG_USB_CHARGER),
             "sequence": seq,
             "active_request_page": active_pg,
             "generation": meta.bundle_sha256[:16].hex(),
@@ -2228,15 +2243,15 @@ def _merge_auto_sunuefi(entries: List[LoadedEntry], auto: Optional[LoadedEntry])
     return [{"name": chosen, "sha256": hdr.file_sha.hex()}]
 
 
-def extract_stock_and_context(data: bytes) -> Tuple[bytes, str, Optional[SelectorCore], List[LoadedEntry], int, int, Optional[LoadedEntry]]:
-    """From stock / MultiBoot v2 / SunUEFI image -> (stock, migrated_from, embedded_core, existing_entries, target, hidden, auto_sunuefi)."""
+def extract_stock_and_context(data: bytes) -> Tuple[bytes, str, Optional[SelectorCore], List[LoadedEntry], int, int, int, Optional[LoadedEntry]]:
+    """From stock / MultiBoot v2 / SunUEFI image -> (stock, migrated_from, embedded_core, existing_entries, target, hidden, flags, auto_sunuefi)."""
     if find_multiv2_meta(data):
         stock, meta, core, req_off = restore_multiv2_boot(data)
         entries = extract_loaded_entries_from_boot(data, meta)
-        target, hmask = 0, 0
+        target, hmask, rflags = 0, 0, 0
         if req_off >= 0:
-            _, target, hmask, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
-        return stock, "PIANO-MULTIv2", core, entries, target, hmask, None
+            _, target, hmask, rflags, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
+        return stock, "PIANO-MULTIv2", core, entries, target, hmask, rflags, None
     leg_fmt, leg_stock = try_restore_legacy(data)
     if leg_fmt:
         if leg_stock is None:
@@ -2246,9 +2261,9 @@ def extract_stock_and_context(data: bytes) -> Tuple[bytes, str, Optional[Selecto
         uefi_bytes, _ = build_uefi_container(data, opt_name="LINUX", opt_icon="linux", opt_accent="F59E0B")
         hdr = parse_uefi_pkg(uefi_bytes)
         auto = LoadedEntry(data=uefi_bytes, hdr=hdr, name="LINUX", icon=ICON_LINUX, accent=0xF59E0B)
-        return leg_stock, leg_fmt, None, [], 0, 0, auto
+        return leg_stock, leg_fmt, None, [], 0, 0, 0, auto
     parse_stock_boot(data)
-    return data, "stock", None, [], 0, 0, None
+    return data, "stock", None, [], 0, 0, 0, None
 
 
 # ============================================================================
@@ -2330,7 +2345,7 @@ def cmd_install(args: argparse.Namespace) -> int:
     inp = ensure_regular_input_file(args.input, BOOT_BYTES)
     out = ensure_safe_output_path(args.output, [inp])
     pdir = resolve_payload_dir(args.payload_dir)
-    stock, migrated_from, embedded_core, previous_entries, prev_t, prev_h, auto_sunuefi = extract_stock_and_context(inp.read_bytes())
+    stock, migrated_from, embedded_core, previous_entries, prev_t, prev_h, prev_f, auto_sunuefi = extract_stock_and_context(inp.read_bytes())
 
     if pdir:
         core = load_selector_core_from_dir(pdir)
@@ -2389,7 +2404,11 @@ def cmd_install(args: argparse.Namespace) -> int:
         idx = resolve_secondary_index(sid, loaded) + 1
         hmask &= ~(1 << idx)
 
-    packed, _, _ = build_multiv2_boot(stock, core, loaded, init_target=target, init_hidden=hmask)
+    rflags = prev_f & REQ_FLAG_MASK
+    if getattr(args, "usb_charger", None) is not None:
+        rflags = (rflags | REQ_FLAG_USB_CHARGER) if args.usb_charger else (rflags & ~REQ_FLAG_USB_CHARGER)
+
+    packed, _, _ = build_multiv2_boot(stock, core, loaded, init_target=target, init_hidden=hmask, init_flags=rflags)
     write_file_verified(out, packed)
     res = inspect_boot_image(packed, pdir)
     res["operation"] = "install"
@@ -2404,7 +2423,7 @@ def cmd_add(args: argparse.Namespace) -> int:
     inp = ensure_regular_input_file(args.input, BOOT_BYTES)
     out = ensure_safe_output_path(args.output, [inp])
     pdir = resolve_payload_dir(args.payload_dir)
-    stock, migrated_from, embedded_core, entries, prev_t, prev_h, auto_sunuefi = extract_stock_and_context(inp.read_bytes())
+    stock, migrated_from, embedded_core, entries, prev_t, prev_h, prev_f, auto_sunuefi = extract_stock_and_context(inp.read_bytes())
     if len(entries) >= MAX_ENTRIES - 1:
         raise OfflineToolError(f"Already at maximum {MAX_ENTRIES} entries (Android + 5 UEFI/OS); remove one first.")
     core = load_selector_core_from_dir(pdir) if pdir else embedded_core
@@ -2418,7 +2437,7 @@ def cmd_add(args: argparse.Namespace) -> int:
     )
     entries.append(new_le)
     auto_imported = _merge_auto_sunuefi(entries, auto_sunuefi)
-    packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=prev_t, init_hidden=prev_h)
+    packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=prev_t, init_hidden=prev_h, init_flags=prev_f)
     write_file_verified(out, packed)
     res = inspect_boot_image(packed, pdir)
     res["operation"] = "add"
@@ -2441,9 +2460,9 @@ def cmd_remove(args: argparse.Namespace) -> int:
     removed = entries.pop(rem_idx)
     rem_eid = rem_idx + 1
 
-    prev_t, prev_h = 0, 0
+    prev_t, prev_h, prev_f = 0, 0, 0
     if req_off >= 0:
-        _, prev_t, prev_h, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
+        _, prev_t, prev_h, prev_f, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
 
     # Remap target & HiddenMask cleanly after entry deletion
     new_t = prev_t
@@ -2461,7 +2480,7 @@ def cmd_remove(args: argparse.Namespace) -> int:
 
     core = load_selector_core_from_dir(pdir) if (pdir and args.update_selector) else embedded_core
     core = apply_payload_pogo(core, pdir)
-    packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=new_t, init_hidden=new_h)
+    packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=new_t, init_hidden=new_h, init_flags=prev_f)
     write_file_verified(out, packed)
     res = inspect_boot_image(packed, pdir)
     res["operation"] = "remove"
@@ -2482,9 +2501,9 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
     idx = resolve_secondary_index(args.entry, entries)
     old = entries[idx]
 
-    prev_t, prev_h = 0, 0
+    prev_t, prev_h, prev_f = 0, 0, 0
     if req_off >= 0:
-        _, prev_t, prev_h, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
+        _, prev_t, prev_h, prev_f, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
 
     if settings_only:
         if old.hdr.kind != KIND_AUXOS:
@@ -2508,7 +2527,7 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
     entries[idx] = new_le
     core = load_selector_core_from_dir(pdir) if (pdir and args.update_selector) else embedded_core
     core = apply_payload_pogo(core, pdir)
-    packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=prev_t, init_hidden=prev_h)
+    packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=prev_t, init_hidden=prev_h, init_flags=prev_f)
     write_file_verified(out, packed)
     res = inspect_boot_image(packed, pdir)
     res["operation"] = args.cmd
@@ -2542,12 +2561,12 @@ def cmd_rename(args: argparse.Namespace) -> int:
     new_blob = bytes(buf)
     entries[idx] = LoadedEntry(new_blob, parse_uefi_pkg(new_blob), new_name, new_icon, new_acc)
 
-    prev_t, prev_h = 0, 0
+    prev_t, prev_h, prev_f = 0, 0, 0
     if req_off >= 0:
-        _, prev_t, prev_h, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
+        _, prev_t, prev_h, prev_f, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
 
     core = apply_payload_pogo(embedded_core, pdir)
-    packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=prev_t, init_hidden=prev_h)
+    packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=prev_t, init_hidden=prev_h, init_flags=prev_f)
     write_file_verified(out, packed)
     res = inspect_boot_image(packed, pdir)
     res["operation"] = "rename"
@@ -2570,7 +2589,7 @@ def cmd_switch(args: argparse.Namespace) -> int:
     req_pages = bytes(data[req_off : req_off + 2 * PAGE])
     p0 = _parse_one_request_page(req_pages[0:PAGE], gen, meta.entry_count)
     p1 = _parse_one_request_page(req_pages[PAGE : 2 * PAGE], gen, meta.entry_count)
-    seq, target, hmask, active_pg = read_request_pages(req_pages, gen, meta.entry_count)
+    seq, target, hmask, rflags, active_pg = read_request_pages(req_pages, gen, meta.entry_count)
     if active_pg < 0:
         raise OfflineToolError("Both PIANO-NEXTv1 request pages are invalid or conflicting.")
 
@@ -2584,9 +2603,12 @@ def cmd_switch(args: argparse.Namespace) -> int:
     for sid in args.show or []:
         idx = resolve_secondary_index(sid, entries) + 1
         hmask &= ~(1 << idx)
+    if args.usb_charger is not None:
+        rflags = (rflags | REQ_FLAG_USB_CHARGER) if args.usb_charger else (rflags & ~REQ_FLAG_USB_CHARGER)
 
     valid_hmask = ((1 << meta.entry_count) - 1) & ~1
     hmask &= valid_hmask
+    rflags &= REQ_FLAG_MASK
     next_seq = seq + 1
     # Match C piano-multiboot-request.c page selection (overwrite invalid or lower-seq page, tie -> page 0).
     if p0 is None:
@@ -2595,7 +2617,7 @@ def cmd_switch(args: argparse.Namespace) -> int:
         next_pg = 1
     else:
         next_pg = 0 if p0[0] <= p1[0] else 1
-    new_page = make_request_page_v2(gen, next_seq, target, hmask)
+    new_page = make_request_page_v2(gen, next_seq, target, hmask, rflags)
     data[req_off + next_pg * PAGE : req_off + (next_pg + 1) * PAGE] = new_page
     write_file_verified(out, bytes(data))
     res = inspect_boot_image(bytes(data))
@@ -2693,6 +2715,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--hidden-mask", help="Initial hidden bitmask (e.g. 0x4)")
     s.add_argument("--hide", action="append", help="Hide secondary entry (by index 1..5 or name; repeatable)")
     s.add_argument("--show", action="append", help="Show secondary entry (by index 1..5 or name; repeatable)")
+    s.add_argument("--usb-charger", type=int, choices=(0, 1), help="Force off-mode charging on cold USB charger wakeup (0 or 1)")
     s.add_argument("--direct-windows", type=int, choices=(0, 1), help="Set Windows direct boot for AuxiliaryOS")
     s.add_argument("--windows-menu-seconds", type=int, choices=range(61), metavar="0..60")
     s.add_argument("--json", action="store_true")
@@ -2765,6 +2788,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--hidden-mask", help="Explicit hidden bitmask (e.g. 0x6)")
     s.add_argument("--hide", action="append", help="Hide entry (index 1..5 or name; repeatable)")
     s.add_argument("--show", action="append", help="Show entry (index 1..5 or name; repeatable)")
+    s.add_argument("--usb-charger", type=int, choices=(0, 1), help="Force off-mode charging on cold USB charger wakeup (0 or 1)")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_switch)
 

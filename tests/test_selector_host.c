@@ -30,7 +30,8 @@ static void put_le32(uint8_t *p, uint32_t v) {
 }
 static void put_le64(uint8_t *p, uint64_t v) { put_le32(p, (uint32_t)v); put_le32(p + 4, (uint32_t)(v >> 32)); }
 
-static void build_min_fdt(uint8_t *buf, size_t cap, const char *bootargs) {
+static void build_min_fdt_initrd(uint8_t *buf, size_t cap, const char *bootargs,
+                                 uint64_t initrd_start, uint64_t initrd_end) {
   memset(buf, 0, cap);
   uint8_t strs[256];
   size_t s_boot = 0; memcpy(strs + s_boot, "bootargs", 9);
@@ -38,7 +39,9 @@ static void build_min_fdt(uint8_t *buf, size_t cap, const char *bootargs) {
   size_t s_reg = 16; memcpy(strs + s_reg, "reg", 4);
   size_t s_ee = 20; memcpy(strs + s_ee, "qcom,ee", 8);
   size_t s_bus = 28; memcpy(strs + s_bus, "qcom,bus-id", 12);
-  uint32_t str_off = 40;
+  size_t s_ist = 40; memcpy(strs + s_ist, "linux,initrd-start", 19);
+  size_t s_iend = 59; memcpy(strs + s_iend, "linux,initrd-end", 17);
+  uint32_t str_off = 76;
 
   uint8_t st[1024];
   size_t sp = 0;
@@ -53,6 +56,12 @@ static void build_min_fdt(uint8_t *buf, size_t cap, const char *bootargs) {
     put_be32(st + sp, (uint32_t)s_boot); sp += 4;
     memcpy(st + sp, bootargs, blen); sp += blen;
     while (sp & 3) st[sp++] = 0;
+  }
+  if (initrd_end > initrd_start) {
+    put_be32(st + sp, 3); sp += 4; put_be32(st + sp, 8); sp += 4; put_be32(st + sp, (uint32_t)s_ist); sp += 4;
+    put_be32(st + sp, (uint32_t)(initrd_start >> 32)); sp += 4; put_be32(st + sp, (uint32_t)initrd_start); sp += 4;
+    put_be32(st + sp, 3); sp += 4; put_be32(st + sp, 8); sp += 4; put_be32(st + sp, (uint32_t)s_iend); sp += 4;
+    put_be32(st + sp, (uint32_t)(initrd_end >> 32)); sp += 4; put_be32(st + sp, (uint32_t)initrd_end); sp += 4;
   }
   put_be32(st + sp, 2); sp += 4;
   /* /reserved-memory/splash_region with 0-byte boolean no-map + reg */
@@ -98,6 +107,10 @@ static void build_min_fdt(uint8_t *buf, size_t cap, const char *bootargs) {
   put_be32(buf + 36, (uint32_t)sp);
   memcpy(buf + struct_off, st, sp);
   memcpy(buf + strings_off, strs, str_off);
+}
+
+static void build_min_fdt(uint8_t *buf, size_t cap, const char *bootargs) {
+  build_min_fdt_initrd(buf, cap, bootargs, 0, 0);
 }
 
 static PIANO_MULTI_META make_meta(unsigned entry_count) {
@@ -186,6 +199,24 @@ static void make_req_v2(uint8_t *page, const uint8_t gen[16], uint64_t seq, uint
   put_le32(page + 36, PianoBootRequestCrc32(page));
 }
 
+static void make_req_v3(uint8_t *page, const uint8_t gen[16], uint64_t seq, uint32_t target,
+                        uint32_t hidden_mask, uint32_t flags) {
+  memset(page, 0, 4096);
+  memcpy(page, "PIANO-NEXTv1\0\0\0", 16);
+  put_le32(page + 16, 3);
+  put_le32(page + 20, 64);
+  put_le64(page + 24, seq);
+  put_le32(page + 32, target);
+  memcpy(page + 40, gen, 16);
+  put_le32(page + 56, hidden_mask);
+  put_le32(page + 60, flags);
+  put_le32(page + 36, PianoBootRequestCrc32(page));
+}
+
+static uint32_t rd_le32(const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
 int main(void) {
   /* 1. Metadata validation across 1..6 entries */
   for (unsigned n = 1; n <= PIANO_MAX_ENTRIES; ++n) {
@@ -235,13 +266,85 @@ int main(void) {
   assert(out_t == PIANO_BOOT_REQUEST_MENU);
   assert(out_h == 0);
 
-  /* 3. FDT stock recovery / charging passthrough + 0-byte no-map + splash + SPMI keys check */
+  /* 2b. BootRequest v3 ping-pong with USB_CHARGER flag + invalid flag rejection */
+  {
+    uint32_t rt = 0, rh = 0, rf = 0;
+    make_req_v3(pages, gen, 20, 2, (1U << 1), PIANO_BOOT_REQ_FLAG_USB_CHARGER);
+    make_req_v2(pages + 4096, gen, 19, 0, 0);
+    PianoBootRequestReadFull(pages, gen, 6, &rt, &rh, &rf);
+    assert(rt == 2 && rh == (1U << 1) && rf == PIANO_BOOT_REQ_FLAG_USB_CHARGER);
+    /* Unknown flag bit rejected -> falls back to valid page 1 */
+    make_req_v3(pages, gen, 30, 3, 0, 0x80U);
+    PianoBootRequestReadFull(pages, gen, 6, &rt, &rh, &rf);
+    assert(rt == 0 && rh == 0 && rf == 0);
+  }
+
+  /* 3. FDT stock recovery / charging passthrough + cold USB pureason + bootconfig charger injection */
   uint8_t fdt_norm[1024], fdt_rec[1024], fdt_chg[1024];
-  build_min_fdt(fdt_norm, sizeof(fdt_norm), "console=tty0");
-  build_min_fdt(fdt_rec,  sizeof(fdt_rec),  "bootmonitor.bootmode=recovery");
-  build_min_fdt(fdt_chg,  sizeof(fdt_chg),  "bootmonitor.bootmode=poweroff_cg");
+  build_min_fdt(fdt_norm, sizeof(fdt_norm), "console=tty0 bootinfo.pureason=0x80001");
+  build_min_fdt(fdt_rec,  sizeof(fdt_rec),  "bootmonitor.bootmode=recovery bootinfo.pureason=0x40011");
+  build_min_fdt(fdt_chg,  sizeof(fdt_chg),  "bootmonitor.bootmode=poweroff_cg bootinfo.pureason=0x80010");
   assert(PianoBootSelectSplashFromFdt(fdt_norm, sizeof(fdt_norm)) == 1);
   assert(PianoBootSelectKeysFromFdt(fdt_norm, sizeof(fdt_norm)) == 1);
+  assert(PianoBootSelectColdUsbFromFdt(fdt_norm, sizeof(fdt_norm)) == 0);
+  assert(PianoBootSelectColdUsbFromFdt(fdt_rec, sizeof(fdt_rec)) == 0);
+  assert(PianoBootSelectColdUsbFromFdt(fdt_chg, sizeof(fdt_chg)) == 1);
+  uint8_t fdt_usb_only[1024];
+  build_min_fdt(fdt_usb_only, sizeof(fdt_usb_only), "bootinfo.pureason=0x80011 bootmonitor.bootmode=normal");
+  assert(PianoBootSelectColdUsbFromFdt(fdt_usb_only, sizeof(fdt_usb_only)) == 0);
+  build_min_fdt(fdt_usb_only, sizeof(fdt_usb_only), "bootinfo.pureason=0x80020 bootmonitor.bootmode=normal");
+  assert(PianoBootSelectColdUsbFromFdt(fdt_usb_only, sizeof(fdt_usb_only)) == 1);
+
+  /* Test in-place bootconfig charger injection + checksum + FDT initrd-end update */
+  {
+    uint8_t initrd[512];
+    memset(initrd, 0, sizeof(initrd));
+    memcpy(initrd, "RAMDISKDATA!", 12);
+    const char *bc0 = "androidboot.hardware = \"qcom\"\nandroidboot.slot_suffix = \"_a\"\n";
+    uint32_t bc0_len = (uint32_t)strlen(bc0);
+    uint32_t bc0_aligned = (bc0_len + 3U) & ~3U;
+    memcpy(initrd + 16, bc0, bc0_len);
+    uint32_t csum0 = 0;
+    for (uint32_t i = 0; i < bc0_aligned; ++i) csum0 += initrd[16 + i];
+    put_le32(initrd + 16 + bc0_aligned, bc0_aligned);
+    put_le32(initrd + 16 + bc0_aligned + 4, csum0);
+    memcpy(initrd + 16 + bc0_aligned + 8, "#BOOTCONFIG\n", 12);
+    uint64_t initrd_phys = 0xB5932000ULL;
+    uint64_t initrd_sz0 = 16ULL + bc0_aligned + 20ULL;
+
+    uint8_t fdt_bc[1024];
+    build_min_fdt_initrd(fdt_bc, sizeof(fdt_bc),
+                         "bootinfo.pureason=0x80010 bootmonitor.bootmode=normal",
+                         initrd_phys, initrd_phys + initrd_sz0);
+    assert(PianoBootSelectColdUsbFromFdt(fdt_bc, sizeof(fdt_bc)) == 1);
+    assert(PianoBootSelectInjectChargerInPlace(fdt_bc, sizeof(fdt_bc),
+                                               initrd, initrd_phys, sizeof(initrd)) == 1);
+    /* Verify updated bootconfig payload, checksum, magic and idempotency */
+    const char *needle = "androidboot.mode = \"charger\"\n";
+    assert(strstr((const char *)(initrd + 16), needle) != NULL);
+    uint32_t expected_text = bc0_len + (uint32_t)strlen(needle);
+    uint32_t expected_aligned = (expected_text + 3U) & ~3U;
+    assert(rd_le32(initrd + 16 + expected_aligned) == expected_aligned);
+    uint32_t csum1 = 0;
+    for (uint32_t i = 0; i < expected_aligned; ++i) csum1 += initrd[16 + i];
+    assert(rd_le32(initrd + 16 + expected_aligned + 4) == csum1);
+    assert(memcmp(initrd + 16 + expected_aligned + 8, "#BOOTCONFIG\n", 12) == 0);
+    /* Second call is idempotent (already has androidboot.mode) */
+    assert(PianoBootSelectInjectChargerInPlace(fdt_bc, sizeof(fdt_bc),
+                                               initrd, initrd_phys, sizeof(initrd)) == 1);
+    assert(rd_le32(initrd + 16 + expected_aligned) == expected_aligned);
+    /* Insufficient capacity rejected cleanly without corrupting FDT */
+    build_min_fdt_initrd(fdt_bc, sizeof(fdt_bc),
+                         "bootinfo.pureason=0x80010 bootmonitor.bootmode=normal",
+                         initrd_phys, initrd_phys + initrd_sz0);
+    memset(initrd + 16, 0, sizeof(initrd) - 16);
+    memcpy(initrd + 16, bc0, bc0_len);
+    put_le32(initrd + 16 + bc0_aligned, bc0_aligned);
+    put_le32(initrd + 16 + bc0_aligned + 4, csum0);
+    memcpy(initrd + 16 + bc0_aligned + 8, "#BOOTCONFIG\n", 12);
+    assert(PianoBootSelectInjectChargerInPlace(fdt_bc, sizeof(fdt_bc),
+                                               initrd, initrd_phys, (size_t)initrd_sz0 + 8U) == 0);
+  }
   PIANO_MULTI_META m6 = make_meta(6);
   assert(PianoBootSelectLayoutValid(&m6, 0xA8000000ULL, 0x1A000, 0xB7000000ULL, 0x1000, 0, 0));
 

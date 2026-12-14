@@ -138,6 +138,9 @@ int PianoBootSelectEntry(const PIANO_MULTI_META *Meta, const void *Fdt,
 int PianoEarlySplashAllowed(const void *Fdt);
 int PianoBootSelectSplashFromFdt(const void *Fdt, size_t Available);
 int PianoBootSelectKeysFromFdt(const void *Fdt, size_t Available);
+int PianoBootSelectColdUsbFromFdt(const void *Fdt, size_t Available);
+int PianoBootSelectInjectChargerInPlace(void *Fdt, size_t FdtAvailable,
+  uint8_t *InitrdBuf, uint64_t InitrdPhys, size_t InitrdCap);
 int PianoEarlyKeysAllowed(const void *Fdt);
 void PianoEarlyDrawSplash(const void *Fdt);
 void PianoEarlyShowError(const char *Message);

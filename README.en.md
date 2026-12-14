@@ -41,9 +41,10 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full binary specifications.
   2. Official SunUEFI images (96 MiB `SUNUEFI-SPLITv1` combined `boot.img` or standalone `SunUEFI-UEFI-Fastboot.img`);
   3. AuxiliaryOS `.img` (`ANDROID!` v0–v2, compact or 96 MiB + AVBf, with optional Windows direct-boot injection);
   4. UEFI images carrying their own BootShim (raw binary or `ANDROID!`-wrapped Project Mu / EDK2 / UniXNU; trailing fastboot DTB stripped; bare `.fd` without BootShim rejected).
-- **Atomic 8 KiB Boot Request Pages (`PIANO-NEXTv1` v2)**: Ping-pong dual-page writes + CRC32 (~40 ms, power-loss safe). Reinstalling or renaming entries preserves target and hidden state via unique `payload_sha` fallback.
-- **Lossless Restoration & Migration (`PIANO-RSTRv1` v3)**: Mandatory 96 MiB in-memory roundtrip & readback verification; restores stock `boot` even when `/data` is full (`ENOSPC`); migrating from official `SUNUEFI-SPLITv1` (with `SUNUEFI-RSTRv1`) automatically preserves and imports the embedded `LINUX` entry.
-- **Two-Page Tablet WebUI (`module/`)**: Works on KernelSU / SukiSU / Magisk with separate **Boot** (default) and **Entries** pages, portrait/landscape tablet split layouts, A/B OTA patching, and official GitHub `updateJson` update checks.
+- **Atomic 8 KiB Boot Request Pages (`PIANO-NEXTv1` v2/v3)**: Ping-pong dual-page writes + CRC32; toggling the default boot target, menu visibility (`HiddenMask`), or **off-mode USB charging** writes only 4 KiB. Reinstalling or renaming entries preserves settings via unique `payload_sha` fallback.
+- **Optional Off-Mode USB Charging**: When enabled, cold USB charger wakeups (`bootinfo.pureason`) after shutting down from Windows / Linux / macOS or unplugged Android automatically inject `androidboot.mode = "charger"` into the in-RAM `bootconfig` trailer and launch the stock Android charging screen (power key boots normally; volume keys still open the multi-boot menu).
+- **Direct BOOT-to-BOOT Repack & Lossless Restoration (`PIANO-RSTRv1` v3)**: Mandatory 96 MiB in-memory roundtrip & readback verification; restores stock `boot` even when `/data` is full (`ENOSPC`). Once wrapped with MultiBoot v2, component updates, entry mutations, and inactive-slot OTA patching read entries **directly from the active `boot` partition** — `/data/adb/piano-multiboot/entries/` serves purely as pre-install staging and OTA recovery backup with automatic orphan cleanup. Migrating from official `SUNUEFI-SPLITv1` (with `SUNUEFI-RSTRv1`) automatically preserves and imports the embedded `LINUX` entry.
+- **Two-Page Tablet WebUI & Seamless Upgrades (`module/`)**: Works on KernelSU / SukiSU / Magisk with **Boot** (default) and **Entries** pages and portrait/landscape tablet layouts. Startup reads live `boot` metadata and selector/Pogo match in milliseconds, reusing same-boot `last-check.json` without blocking controls; supports A/B OTA patching, post-boot component mismatch alerts, and GitHub `updateJson` update checks.
 - **Pure-Python PC Offline CLI (`tools/piano_multiboot_offline.py`)**: Zero third-party dependencies, strictly file-to-file (no device I/O), verified **100% byte-identical** to the C `piano-multiboot-repack` output across all 96 MiB.
 
 ---
@@ -56,18 +57,21 @@ Download assets from [Releases](https://github.com/SKI-NIGHT/piano-multiboot/rel
 
 | Asset | Contents |
 | --- | --- |
-| **`Piano-MultiBoot-Lite-v2.0.0.zip`** | Android module (source-built Selector, static ARM64 CLI, WN8030 keyboard firmware; no third-party OS payloads). |
-| **`piano-multiboot-offline-pc-v2.0.0.zip`** | Cross-platform PC pure-Python offline bundle (`piano_multiboot_offline.py` + `payload/`). |
+| **`Piano-MultiBoot-Lite-v2.1.0.zip`** | Android module (source-built Selector, static ARM64 CLI, WN8030 keyboard firmware; no third-party OS payloads). |
+| **`piano-multiboot-offline-pc-v2.1.0.zip`** | Cross-platform PC pure-Python offline bundle (`piano_multiboot_offline.py` + `payload/`). |
 | `SHA256SUMS.txt` / `update.json` | Checksums and manager auto-update metadata. |
 
-1. Flash `Piano-MultiBoot-Lite-v2.0.0.zip` in KernelSU / SukiSU / Magisk (**flashing never modifies `boot`**).
+1. Flash `Piano-MultiBoot-Lite-v2.1.0.zip` in KernelSU / SukiSU / Magisk:
+   - **Fresh installs, SunUEFI migrations, and external/PC-flashed BOOTs**: flashing **never modifies `boot`**;
+   - **Existing module-managed MultiBoot v2 upgrades**: after ownership (`generation`, `stock_sha256`, `selector_sha256`), running-kernel, bootloader-unlock, and non-OTA checks pass, the installer automatically refreshes the active slot's boot components while preserving all entries and settings — a **single reboot** activates both the new module and the new `selector.bin` (any skipped check safely falls back to manual sync in WebUI).
 2. Reboot Android once and open the **WebUI**:
    - **Fresh install**: switch to **Entries**, tap `+ Add` to import images, then tap **Install Now**;
    - **Upgrade from official SunUEFI**: on `SUNUEFI-SPLITv1` (with `SUNUEFI-RSTRv1`), tap **Upgrade Now** directly — the embedded `LINUX` entry is preserved automatically;
+   - **Daily use**: switch the default boot target, toggle **Auto Off-Mode Charging on Plug-In** (enabled when `selector.bin` matches the module), or pre-patch the inactive A/B slot before OTA updates;
    - **Restore stock**: tap **Restore Stock BOOT** on the Entries page or uninstall the module.
 
 > [!NOTE]
-> Early transition formats (`PIANO-MULTIv1` / `PIANO-DUALv1`) are no longer supported — flash the matching stock `boot` first before installing `v2.0.0`.
+> Early transition formats (`PIANO-MULTIv1` / `PIANO-DUALv1`) are no longer supported — flash the matching stock `boot` first before installing `v2.1.0`.
 
 ### Option B: PC Pure-Python Offline Tool (Zero Device I/O)
 
@@ -82,11 +86,12 @@ python3 tools/piano_multiboot_offline.py install -i boot_stock.img -o boot_mb.im
   --entry "WINDOWS|windows||AuxiliaryOS.img" \
   --entry "LINUX|linux||SunUEFI-UEFI-Fastboot.img"
 
-# Add, upgrade, switch target/HiddenMask, remove, export, or restore
+# Add, upgrade, switch target/HiddenMask/off-mode USB charging, remove, export, or restore
 python3 tools/piano_multiboot_offline.py add -i boot_mb.img -o boot_3os.img -f ProjectMu.img --name "UEFI" --icon uefi
 python3 tools/piano_multiboot_offline.py upgrade -i boot_3os.img -o boot_upg.img -e windows -f AuxiliaryOS_new.img
-python3 tools/piano_multiboot_offline.py switch -i boot_upg.img -o boot_win.img --target windows --hide uefi
+python3 tools/piano_multiboot_offline.py switch -i boot_upg.img -o boot_win.img --target windows --hide uefi --usb-charger 1
 python3 tools/piano_multiboot_offline.py remove -i boot_win.img -o boot_2os.img -e uefi
+python3 tools/piano_multiboot_offline.py extract-entries -i boot_mb.img -d ./exported_uefi
 python3 tools/piano_multiboot_offline.py restore -i boot_mb.img -o boot_restored_stock.img
 ```
 
@@ -106,9 +111,12 @@ python3 tools/piano_multiboot_offline.py windows-direct -i boot_mb.img -o boot_d
 ## Building & Testing
 
 ```bash
+# Dependencies: clang/lld/llvm-objcopy + libfdt (selector), aarch64-linux-gnu-gcc + gcc (CLI), python3 >= 3.8, zip, node (run_tests.sh)
 bash build_all.sh          # Build selector + CLI + pogo_fw.lz4 + release artifacts into build/release-dist/
 bash tests/run_tests.sh    # 12-stage self-contained verification (optional PIANO_REAL_IMAGES_DIR for real-image parity)
 ```
+
+**Repository layout**: `selector/` (bare-metal Pre-UEFI chooser), `android-tools/` (static ARM64/host C CLI), `aux-fastefi/` (AuxiliaryOS fast-EFI v3 & TZC5 patches), `module/` (Android module scripts & WebUI), `tools/` (Python offline CLI & packaging scripts), `tests/` (self-contained verification suite), `vendor/sunuefi/` (third-party firmware notice).
 
 **Third-party firmware notice**: Release assets include the pinned OEM WN8030 keyboard firmware (`pogo_fw.lz4`), which is not covered by the BSD source license; see [vendor/sunuefi/README.md](vendor/sunuefi/README.md). Source builds fetch and verify it via `python3 tools/prepare_pogo.py --download -o build/pogo_fw.lz4`.
 

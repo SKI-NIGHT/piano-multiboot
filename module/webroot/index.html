@@ -101,6 +101,16 @@
           </svg>
           <span data-i18n="bootVolHint">开机logo出现后按任意音量键可进入多系统选单</span>
         </div>
+        <label id="boot-usb-chg-row" class="boot-opt-row hidden" for="chk-usb-charger">
+          <div class="boot-opt-copy">
+            <strong data-i18n="usbChargerTitle">关机插电自动进入充电模式</strong>
+            <span id="usb-charger-desc" data-i18n="usbChargerDesc">其他系统关机或拔线关机后插电，直接进入原厂充电界面（长按电源键正常开机）</span>
+          </div>
+          <span class="pill-switch">
+            <input id="chk-usb-charger" type="checkbox">
+            <span class="pill-track" aria-hidden="true"></span>
+          </span>
+        </label>
         <div class="action-bar" id="boot-action-bar">
           <button id="btn-save" class="btn ghost" type="button" data-i18n="saveOnly">保存</button>
           <button id="btn-reboot" class="btn primary" type="button" data-i18n="saveReboot">保存并重启</button>

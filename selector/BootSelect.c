@@ -20,8 +20,9 @@ static void Trace(unsigned Stage, uint64_t Base, uint64_t Dtb) {
 }
 
 typedef struct {
-  int Valid, Splash, StockRecovery, StockCharging, Keys;
+  int Valid, Splash, StockRecovery, StockCharging, ColdUsbCharge, Keys;
   uint32_t Total;
+  uint32_t InitrdEndOff, InitrdEndWidth;
   uint64_t Initrd, InitrdBytes;
 } FDT_RESULT;
 
@@ -29,10 +30,39 @@ static uint32_t Be32(const uint8_t *P) {
   return ((uint32_t)P[0] << 24) | ((uint32_t)P[1] << 16) | ((uint32_t)P[2] << 8) | P[3];
 }
 static uint64_t Be64(const uint8_t *P) { return ((uint64_t)Be32(P) << 32) | Be32(P + 4); }
+static void PutBe32(uint8_t *P, uint32_t V) {
+  P[0] = (uint8_t)(V >> 24); P[1] = (uint8_t)(V >> 16); P[2] = (uint8_t)(V >> 8); P[3] = (uint8_t)V;
+}
+static void PutBe64(uint8_t *P, uint64_t V) {
+  PutBe32(P, (uint32_t)(V >> 32)); PutBe32(P + 4, (uint32_t)V);
+}
+static uint32_t Le32(const uint8_t *P) {
+  return (uint32_t)P[0] | ((uint32_t)P[1] << 8) | ((uint32_t)P[2] << 16) | ((uint32_t)P[3] << 24);
+}
+static void PutLe32(uint8_t *P, uint32_t V) {
+  P[0] = (uint8_t)V; P[1] = (uint8_t)(V >> 8); P[2] = (uint8_t)(V >> 16); P[3] = (uint8_t)(V >> 24);
+}
 static int Equal(const uint8_t *P, size_t N, const char *Text) {
   size_t I = 0;
   while (Text[I]) { if (I >= N || P[I] != (uint8_t)Text[I]) return 0; ++I; }
   return I == N;
+}
+static int ParseHexU32(const uint8_t *P, size_t N, uint32_t *Out) {
+  size_t I = 0;
+  uint32_t V = 0;
+  if (N >= 2U && P[0] == '0' && (P[1] == 'x' || P[1] == 'X')) I = 2U;
+  if (I >= N || N - I > 8U) return 0;
+  for (; I < N; ++I) {
+    uint8_t C = P[I];
+    uint32_t D;
+    if (C >= '0' && C <= '9') D = (uint32_t)(C - '0');
+    else if (C >= 'a' && C <= 'f') D = (uint32_t)(C - 'a' + 10);
+    else if (C >= 'A' && C <= 'F') D = (uint32_t)(C - 'A' + 10);
+    else return 0;
+    V = (V << 4) | D;
+  }
+  *Out = V;
+  return 1;
 }
 static int Range(uint64_t First, uint64_t Bytes, uint64_t End) {
   return Bytes && First <= End && Bytes <= End - First;
@@ -42,17 +72,20 @@ static int Overlap(uint64_t A, uint64_t N, uint64_t B, uint64_t M) {
 }
 static int Space(uint8_t C) { return C == ' ' || C == '\t' || C == '\n' || C == '\r'; }
 
-static void ParseBootArgs(const uint8_t *P, uint32_t N, int *StockRecovery, int *StockCharging) {
+static void ParseBootArgs(const uint8_t *P, uint32_t N, int *StockRecovery, int *StockCharging,
+                          int *ColdUsbCharge) {
   static const char StockKey[] = "bootmonitor.bootmode";
-  uint32_t I = 0, StockSeen = 0;
-  int StockValue = 0, ChargingValue = 0;
+  static const char PuKey[] = "bootinfo.pureason";
+  uint32_t I = 0, StockSeen = 0, PuSeen = 0;
+  int StockValue = 0, ChargingValue = 0, ColdUsbValue = 0;
   *StockRecovery = 0;
   *StockCharging = 0;
+  *ColdUsbCharge = 0;
   if (!N || N > 16384 || P[N - 1]) return;
   for (I = 0; I + 1 < N; ++I) if (!P[I]) return;
   I = 0;
   while (I + 1 < N) {
-    uint32_t Start, Length, K = sizeof(StockKey) - 1;
+    uint32_t Start, Length, K = sizeof(StockKey) - 1, PK = sizeof(PuKey) - 1;
     while (I + 1 < N && Space(P[I])) ++I;
     Start = I;
     while (I + 1 < N && !Space(P[I])) ++I;
@@ -61,10 +94,18 @@ static void ParseBootArgs(const uint8_t *P, uint32_t N, int *StockRecovery, int 
       ++StockSeen;
       StockValue = Length == K + 9 && P[Start + K] == '=' && Equal(P + Start + K + 1, 8, "recovery");
       ChargingValue = Length == K + 12 && P[Start + K] == '=' && Equal(P + Start + K + 1, 11, "poweroff_cg");
+    } else if (Length > PK + 1U && Equal(P + Start, PK, PuKey) && P[Start + PK] == '=') {
+      uint32_t Pu = 0;
+      ++PuSeen;
+      /* Matches piano ABL TargetPauseForBatteryCharge: cold_boot (0x80000) + USB/DC chg (0x30),
+       * with power-key / hard-reset bits (0x81) clear. */
+      ColdUsbValue = ParseHexU32(P + Start + PK + 1U, Length - (PK + 1U), &Pu) &&
+                     ((Pu & 0x80000U) != 0U) && ((Pu & 0x30U) != 0U) && ((Pu & 0x81U) == 0U);
     }
   }
   *StockRecovery = StockSeen == 1 && StockValue;
   *StockCharging = StockSeen == 1 && ChargingValue;
+  *ColdUsbCharge = PuSeen == 1 && ColdUsbValue;
 }
 
 static FDT_RESULT Walk(const void *Pointer, size_t Available) {
@@ -75,9 +116,10 @@ static FDT_RESULT Walk(const void *Pointer, size_t Available) {
   uint32_t Reserved = 0, SplashNodes = 0, SplashRegs = 0;
   uint32_t Controllers = 0, ControllerRegs = 0, Ees = 0, Buses = 0;
   uint64_t InitrdStart = 0, InitrdEnd = 0;
+  uint32_t InitrdEndOff = 0, InitrdEndWidth = 0;
   uint8_t Kind[64];
   int SplashReg = 0, ControllerReg = 0, Ee = 0, Bus = 0;
-  int Finished = 0, StockRecovery = 0, StockCharging = 0;
+  int Finished = 0, StockRecovery = 0, StockCharging = 0, ColdUsbCharge = 0;
   if (!P || Available < 40 || Be32(P) != 0xD00DFEEDU) return R;
   Total = Be32(P + 4); Structure = Be32(P + 8); Strings = Be32(P + 12); Reserve = Be32(P + 16);
   StringBytes = Be32(P + 32); StructureBytes = Be32(P + 36);
@@ -125,13 +167,17 @@ static FDT_RESULT Walk(const void *Pointer, size_t Available) {
       if (NameEnd == StringBytes) return R;
       Name = P + Strings + NameOffset; Value = P + Cursor;
       if (Depth == 2 && Kind[1] == 1) {
-        if (Equal(Name, NameEnd - NameOffset, "bootargs")) { ++Args; ParseBootArgs(Value, Bytes, &StockRecovery, &StockCharging); }
-        else if (Equal(Name, NameEnd - NameOffset, "linux,initrd-start")) {
+        if (Equal(Name, NameEnd - NameOffset, "bootargs")) {
+          ++Args;
+          ParseBootArgs(Value, Bytes, &StockRecovery, &StockCharging, &ColdUsbCharge);
+        } else if (Equal(Name, NameEnd - NameOffset, "linux,initrd-start")) {
           if ((Bytes != 4 && Bytes != 8) || StartSeen++) return R;
           InitrdStart = Bytes == 8 ? Be64(Value) : Be32(Value);
         } else if (Equal(Name, NameEnd - NameOffset, "linux,initrd-end")) {
           if ((Bytes != 4 && Bytes != 8) || EndSeen++) return R;
           InitrdEnd = Bytes == 8 ? Be64(Value) : Be32(Value);
+          InitrdEndOff = Cursor;
+          InitrdEndWidth = Bytes;
         }
       } else if (Depth == 3 && Kind[2] == 3 && Equal(Name, NameEnd - NameOffset, "reg")) {
         ++SplashRegs;
@@ -162,11 +208,114 @@ static FDT_RESULT Walk(const void *Pointer, size_t Available) {
   R.Total = Total;
   R.Initrd = InitrdStart;
   R.InitrdBytes = StartSeen ? InitrdEnd - InitrdStart : 0;
+  R.InitrdEndOff = InitrdEndOff;
+  R.InitrdEndWidth = InitrdEndWidth;
   R.StockRecovery = Chosen == 1 && Args == 1 && StockRecovery;
   R.StockCharging = Chosen == 1 && Args == 1 && StockCharging;
+  R.ColdUsbCharge = Chosen == 1 && Args == 1 && ColdUsbCharge;
   R.Splash = Reserved == 1 && SplashNodes == 1 && SplashRegs == 1 && SplashReg;
   R.Keys = Controllers == 1 && ControllerRegs == 1 && Ees == 1 && Buses == 1 && ControllerReg && Ee && Bus;
   return R;
+}
+
+static int HasBootconfigModeKey(const uint8_t *Data, uint32_t Bytes) {
+  static const char Key[] = "androidboot.mode";
+  const uint32_t KeyLen = sizeof(Key) - 1U;
+  uint32_t I = 0;
+  while (I < Bytes && Data[I] != 0U) {
+    while (I < Bytes && (Data[I] == ' ' || Data[I] == '\t' || Data[I] == '\r')) ++I;
+    uint32_t Start = I;
+    while (I < Bytes && Data[I] != '\n' && Data[I] != 0U) ++I;
+    uint32_t LineLen = I - Start;
+    if (LineLen > KeyLen && Equal(Data + Start, KeyLen, Key)) {
+      uint8_t Next = Data[Start + KeyLen];
+      if (Next == '=' || Next == ' ' || Next == '\t') return 1;
+    }
+    if (I < Bytes && Data[I] == '\n') ++I;
+  }
+  return 0;
+}
+
+static int InjectChargerIntoBootconfig(void *Fdt, const FDT_RESULT *R,
+                                       uint8_t *InitrdBuf, uint64_t InitrdPhys,
+                                       uint64_t InitrdCap,
+                                       uint64_t ProtectBase, uint64_t ProtectBytes) {
+  static const char Magic[] = "#BOOTCONFIG\n";
+  static const char Line[] = "androidboot.mode = \"charger\"\n";
+  const uint32_t LineLen = sizeof(Line) - 1U;
+  if (!Fdt || !R || !R->Valid || !InitrdBuf || R->InitrdBytes < 20ULL || R->InitrdBytes > InitrdCap)
+    return 0;
+  if ((R->InitrdEndWidth != 4U && R->InitrdEndWidth != 8U) ||
+      !Range(R->InitrdEndOff, R->InitrdEndWidth, R->Total))
+    return 0;
+
+  uint8_t *End = InitrdBuf + R->InitrdBytes;
+  for (unsigned I = 0; I < 12U; ++I) {
+    if (End[-12 + (int)I] != (uint8_t)Magic[I]) return 0;
+  }
+  uint32_t OldSize = Le32(End - 20);
+  uint32_t OldCsum = Le32(End - 16);
+  if (!OldSize || OldSize > 32768U || (OldSize & 3U) != 0U || (uint64_t)OldSize + 20ULL > R->InitrdBytes)
+    return 0;
+
+  uint8_t *Data = End - 20 - OldSize;
+  uint32_t CheckSum = 0U;
+  for (uint32_t I = 0; I < OldSize; ++I) CheckSum += Data[I];
+  if (CheckSum != OldCsum) return 0;
+
+  /* Already has androidboot.mode=... -> keep intact and let Android handle it. */
+  if (HasBootconfigModeKey(Data, OldSize)) return 1;
+
+  uint32_t TextLen = OldSize;
+  while (TextLen > 0U && Data[TextLen - 1U] == 0U) --TextLen;
+  uint32_t NeedNl = (TextLen > 0U && Data[TextLen - 1U] != '\n') ? 1U : 0U;
+  uint32_t NewTextLen = TextLen + NeedNl + LineLen;
+  uint32_t NewSize = (NewTextLen + 3U) & ~3U;
+  if (NewSize > 32768U) return 0;
+
+  uint64_t NewInitrdBytes = (R->InitrdBytes - (uint64_t)OldSize) + (uint64_t)NewSize;
+  if (NewInitrdBytes > InitrdCap) return 0;
+  if (InitrdPhys > UINT64_MAX - NewInitrdBytes) return 0;
+  uint64_t NewEndAddr = InitrdPhys + NewInitrdBytes;
+  if (R->InitrdEndWidth == 4U && NewEndAddr > UINT32_MAX) return 0;
+  if (ProtectBytes && Overlap(InitrdPhys, NewInitrdBytes, ProtectBase, ProtectBytes)) return 0;
+#if defined(__aarch64__) && !defined(PIANO_HOST_TEST)
+  if (!Range(InitrdPhys, NewInitrdBytes, KERNEL_END)) return 0;
+  if (Overlap(InitrdPhys, NewInitrdBytes, (uint64_t)(uintptr_t)Fdt, R->Total)) return 0;
+#endif
+
+  uint32_t Pos = TextLen;
+  if (NeedNl) Data[Pos++] = '\n';
+  for (uint32_t I = 0; I < LineLen; ++I) Data[Pos++] = (uint8_t)Line[I];
+  while (Pos < NewSize) Data[Pos++] = 0U;
+
+  uint32_t NewCsum = 0U;
+  for (uint32_t I = 0; I < NewSize; ++I) NewCsum += Data[I];
+  PutLe32(Data + NewSize, NewSize);
+  PutLe32(Data + NewSize + 4U, NewCsum);
+  for (unsigned I = 0; I < 12U; ++I) Data[NewSize + 8U + I] = (uint8_t)Magic[I];
+
+  uint8_t *EndProp = (uint8_t *)Fdt + R->InitrdEndOff;
+  if (R->InitrdEndWidth == 8U) PutBe64(EndProp, NewEndAddr);
+  else PutBe32(EndProp, (uint32_t)NewEndAddr);
+
+#if defined(__aarch64__) && !defined(PIANO_HOST_TEST)
+  PianoBootSelectCleanPoC(Data + TextLen, (uint64_t)(NewSize - TextLen) + 20ULL);
+  PianoBootSelectCleanPoC(EndProp, R->InitrdEndWidth);
+#endif
+  return 1;
+}
+
+int PianoBootSelectColdUsbFromFdt(const void *Fdt, size_t Available) {
+  return Walk(Fdt, Available).ColdUsbCharge;
+}
+
+int PianoBootSelectInjectChargerInPlace(void *Fdt, size_t FdtAvailable,
+                                        uint8_t *InitrdBuf, uint64_t InitrdPhys,
+                                        size_t InitrdCap) {
+  FDT_RESULT R = Walk(Fdt, FdtAvailable);
+  if (!R.Valid) return 0;
+  return InjectChargerIntoBootconfig(Fdt, &R, InitrdBuf, InitrdPhys, (uint64_t)InitrdCap, 0ULL, 0ULL);
 }
 
 int PianoBootSelectSplashFromFdt(const void *Fdt, size_t Available) {
@@ -304,6 +453,7 @@ int PianoBootSelectEntry(const PIANO_MULTI_META *M, const void *Fdt, uint64_t Ba
   FDT_RESULT R;
   unsigned Requested = PIANO_BOOT_REQUEST_MENU;
   uint32_t HiddenMask = 0U;
+  uint32_t RequestFlags = 0U;
   uint64_t Address = (uintptr_t)Fdt;
   if (!PianoBootSelectMetadataValid(M, SelectorBytes) || Base > UINT64_MAX - M->ContainerBytes)
     return PIANO_SELECT_INVALID_METADATA;
@@ -322,12 +472,12 @@ int PianoBootSelectEntry(const PIANO_MULTI_META *M, const void *Fdt, uint64_t Ba
 
   uint64_t Pages = (M->OriginalImageSize + 4095U) & ~4095ULL;
   if (Pages <= M->SelectorOffset && PIANO_BOOT_REQUEST_PAGES_BYTES <= M->SelectorOffset - Pages) {
-    PianoBootRequestReadForCount((const void *)(uintptr_t)(Base + Pages), M->BundleSha256,
-                                 M->EntryCount, &Requested, &HiddenMask);
+    PianoBootRequestReadFull((const void *)(uintptr_t)(Base + Pages), M->BundleSha256,
+                             M->EntryCount, &Requested, &HiddenMask, &RequestFlags);
   }
 
   /* Hardware safety hatch: holding Vol+ or Vol- after ABL handoff forces the interactive menu
-   * AND reveals all installed entries even if hidden! */
+   * AND reveals all installed entries even if hidden (and overrides USB charger intercept)! */
   int ForceMenu = 0;
 #if defined(__aarch64__) && defined(PIANO_EARLY_CHOOSER) && !defined(PIANO_HOST_TEST)
   if (R.Keys) {
@@ -338,6 +488,21 @@ int PianoBootSelectEntry(const PIANO_MULTI_META *M, const void *Fdt, uint64_t Ba
     }
   }
 #endif
+
+  /* Optional USB/DC charger cold-boot intercept:
+   * When enabled via PIANO-NEXTv1 v3 flag and ABL woke from shutdown due to USB/DC charger
+   * without setting bootmonitor.bootmode=poweroff_cg (e.g. after Windows/Linux/macOS shutdown
+   * or unplugged Android shutdown), inject androidboot.mode = "charger" into initrd bootconfig
+   * and hand off directly to Stock Android GKI so HyperOS runs native off-mode charging. */
+  if (!ForceMenu && (RequestFlags & PIANO_BOOT_REQ_FLAG_USB_CHARGER) && R.ColdUsbCharge &&
+      R.Initrd >= KERNEL_FIRST && R.Initrd < KERNEL_END) {
+    if (InjectChargerIntoBootconfig((void *)(uintptr_t)Fdt, &R,
+                                    (uint8_t *)(uintptr_t)R.Initrd, R.Initrd,
+                                    KERNEL_END - R.Initrd, Base, M->ContainerBytes)) {
+      Trace(4, Base, Address);
+      return 0;
+    }
+  }
 
   /* Direct-boot entry (Target = 1..EntryCount -> EntryIndex = Target - 1) */
   if (!ForceMenu && Requested >= PIANO_BOOT_REQUEST_ENTRY_BASE && Requested <= M->EntryCount) {

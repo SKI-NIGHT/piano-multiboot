@@ -1,7 +1,7 @@
 id=piano_multiboot
 name=Piano 多系统引导助手 (Lite)
-version=2.0.0
-versionCode=4
+version=2.1.0
+versionCode=5
 author=PianoWoa
 description=小米平板 8 Pro 多系统引导助手：支持 1-6 系统自由管理、磁吸键盘、OTA 预装与原厂无损还原。
 updateJson=https://github.com/SKI-NIGHT/piano-multiboot/releases/latest/download/update.json

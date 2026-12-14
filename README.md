@@ -43,9 +43,10 @@ flowchart LR
   2. 官方 SunUEFI（96 MiB `SUNUEFI-SPLITv1` 合体 `boot.img` 或独立 `SunUEFI-UEFI-Fastboot.img`）；
   3. AuxiliaryOS `.img`（`ANDROID!` v0–v2，兼容紧凑版及 96 MiB + AVBf 分区镜像，支持直启 Windows）；
   4. 自带 BootShim 的第三方 UEFI 镜像（裸镜像或 `ANDROID!` 封装的 Project Mu / EDK2 / UniXNU，自动剥离 fastboot 外挂 DTB；拒绝无 BootShim 的裸 `.fd`）。
-- **8 KiB 原子请求页 (`PIANO-NEXTv1` v2)**：双页乒乓写入 + CRC32，切换默认启动项或显示/隐藏条目仅写 4 KiB（~40 ms）；重装或条目改名按唯一 `payload_sha` 保留状态。
-- **无损还原与平滑迁移 (`PIANO-RSTRv1` v3)**：每次打包均强制执行 96 MiB 内存往返自检与写回校验；`/data` 满盘时仍可无损还原原厂 `boot`；从官方 `SUNUEFI-SPLITv1`（含 `SUNUEFI-RSTRv1`）迁移时自动保留并导入内置 `LINUX` 条目。
-- **双页平板 WebUI (`module/`)**：兼容 KernelSU / SukiSU / Magisk，分为「启动选择」（默认首页）与「条目管理」两页，适配平板横竖屏分屏，支持 A/B OTA 检测预装与 GitHub 官方 `updateJson` 自动检测更新。
+- **8 KiB 原子请求页 (`PIANO-NEXTv1` v2/v3)**：双页乒乓写入 + CRC32，仅修改 4 KiB 即可切换默认启动项、显示/隐藏条目或开关**关机插电自动充电模式**；重装或条目改名按唯一 `payload_sha` 保留状态。
+- **可选关机插电自动充电**：开启后，从 Windows / Linux / macOS 或拔线关机状态插入 USB 充电器时，选择器按 `bootinfo.pureason` 精确识别冷插电唤醒，原地向内存 `bootconfig` 注入 `androidboot.mode = "charger"` 并拉起原厂 Android 充电界面（长按电源键仍正常进入原定系统，按音量键照常唤出多系统选单）。
+- **直读 BOOT 重打包与无损还原 (`PIANO-RSTRv1` v3)**：每次打包强制执行 96 MiB 内存往返自检与写回校验，`/data` 满盘时仍可无损还原原厂 `boot`；已安装 MultiBoot v2 后的组件更新、增删改条目与非活动槽位预装均**直接从当前 `boot` 提取条目**，磁盘 `/data/adb/piano-multiboot/entries/` 仅作首次安装暂存与 OTA 恢复备份并自动回收孤儿文件；从官方 `SUNUEFI-SPLITv1`（含 `SUNUEFI-RSTRv1`）迁移时自动保留内置 `LINUX` 条目。
+- **双页平板 WebUI 与智能升级 (`module/`)**：兼容 KernelSU / SukiSU / Magisk，分为「启动选择」（默认首页）与「条目管理」两页，适配平板横竖屏分屏；首屏毫秒级实时读取 `boot` 元数据与组件匹配状态，同开机周期复用 `last-check.json` 免重复全盘深检且只读巡检不阻塞写操作；支持 A/B OTA 检测预装、开机组件不一致通知及 GitHub `updateJson` 更新检测。
 - **PC 纯 Python 离线工具 (`tools/`)**：[piano_multiboot_offline.py](tools/piano_multiboot_offline.py) 零第三方依赖、纯文件输入/输出（零设备读写），打包结果与 C 版 `piano-multiboot-repack` **96 MiB 逐字节一致**。
 
 ---
@@ -58,24 +59,26 @@ flowchart LR
 
 | 文件 | 说明 |
 | --- | --- |
-| **`Piano-MultiBoot-Lite-v2.0.0.zip`** | Android 模块（内置 Selector、静态 ARM64 工具与 WN8030 键盘固件，不含第三方系统镜像）。 |
-| **`piano-multiboot-offline-pc-v2.0.0.zip`** | 跨平台 PC 纯 Python 离线工具包（含 `piano_multiboot_offline.py` 与 `payload/`）。 |
+| **`Piano-MultiBoot-Lite-v2.1.0.zip`** | Android 模块（内置 Selector、静态 ARM64 工具与 WN8030 键盘固件，不含第三方系统镜像）。 |
+| **`piano-multiboot-offline-pc-v2.1.0.zip`** | 跨平台 PC 纯 Python 离线工具包（含 `piano_multiboot_offline.py` 与 `payload/`）。 |
 | `SHA256SUMS.txt` / `update.json` | 校验和与管理器自动更新元数据。 |
 
-**安装步骤：**
-1. 在 KernelSU / SukiSU / Magisk 中刷入 `Piano-MultiBoot-Lite-v2.0.0.zip`（**刷入阶段绝不修改 `boot`**）。
+**安装与升级步骤：**
+1. 在 KernelSU / SukiSU / Magisk 中刷入 `Piano-MultiBoot-Lite-v2.1.0.zip`：
+   - **首次安装 / SunUEFI 旧版迁移 / PC 外部刷入的自定义 BOOT**：刷入阶段**绝不修改 `boot`**；
+   - **本模块管理的 MultiBoot v2 老用户升级**：通过归属与内核校验后，刷入阶段自动无损同步当前槽位引导组件并保留全部条目与设置，**重启 1 次**即可让新版模块与新版 `selector.bin` 同步生效（若校验跳过或异常则自动降级为重启后在 WebUI 手动同步）。
 2. 重启一次 Android 激活模块，打开 **WebUI**：
    - **首次安装**：切至「条目管理」点击 `+ 新增` 导入镜像，完成后点击顶部 **「立即安装」**；
    - **从官方 SunUEFI 迁移**：检测到 `SUNUEFI-SPLITv1`（含 `SUNUEFI-RSTRv1`）时无需预先导入，直接点击 **「立即升级」** 即可自动保留内置 `LINUX` 条目；
-   - **日常使用**：默认进入「启动选择」即可一键切换默认系统或重启，OTA 更新前可在 WebUI 一键预装非活动槽位；
+   - **日常使用**：默认进入「启动选择」即可一键切换默认系统、开关 **「关机插电自动进入充电模式」**（需 `selector.bin` 与当前模块同步）或重启；OTA 更新前可在 WebUI 一键预装非活动槽位；
    - **恢复原厂**：点击「条目管理」底部的 **「还原原厂 BOOT」** 或直接卸载模块即可逐字节还原。
 
 > [!NOTE]
-> 如当前设备为早期过渡格式（`PIANO-MULTIv1` / `PIANO-DUALv1` 等），请先刷回同版本原厂 `boot` 再安装 `v2.0.0`。
+> 如当前设备为早期过渡格式（`PIANO-MULTIv1` / `PIANO-DUALv1` 等），请先刷回同版本原厂 `boot` 再安装 `v2.1.0`。
 
 ### 方式二：PC 端纯 Python 离线工具（零设备读写）
 
-任意装有 Python 3.8+ 的电脑均可离线处理 96 MiB `boot.img`（解压 `piano-multiboot-offline-pc-v2.0.0.zip` 后去掉示例中的 `tools/` 前缀即可）：
+任意装有 Python 3.8+ 的电脑均可离线处理 96 MiB `boot.img`（解压 `piano-multiboot-offline-pc-v2.1.0.zip` 后去掉示例中的 `tools/` 前缀即可）：
 
 ```bash
 # 查看 96 MiB boot.img 状态（原厂 / MultiBoot v2 / SunUEFI 合体）
@@ -86,10 +89,10 @@ python3 tools/piano_multiboot_offline.py install -i boot_stock.img -o boot_mb.im
   --entry "WINDOWS|windows||AuxiliaryOS.img" \
   --entry "LINUX|linux||SunUEFI-UEFI-Fastboot.img"
 
-# 增删 / 升级 / 重命名 / 切换默认目标与隐藏状态
+# 增删 / 升级 / 切换默认目标、隐藏状态与关机插电充电模式
 python3 tools/piano_multiboot_offline.py add -i boot_mb.img -o boot_3os.img -f ProjectMu.img --name "UEFI" --icon uefi
 python3 tools/piano_multiboot_offline.py upgrade -i boot_3os.img -o boot_upg.img -e windows -f AuxiliaryOS_new.img
-python3 tools/piano_multiboot_offline.py switch -i boot_upg.img -o boot_win.img --target windows --hide uefi
+python3 tools/piano_multiboot_offline.py switch -i boot_upg.img -o boot_win.img --target windows --hide uefi --usb-charger 1
 python3 tools/piano_multiboot_offline.py remove -i boot_win.img -o boot_2os.img -e uefi
 
 # 导出内置 .uefi 容器 / 无损还原原厂 96 MiB boot.img
@@ -113,7 +116,7 @@ python3 tools/piano_multiboot_offline.py windows-direct -i boot_mb.img -o boot_d
 ## 从源码构建与测试
 
 ```bash
-# 依赖：clang/lld/llvm-objcopy + libfdt (selector), aarch64-linux-gnu-gcc + gcc (CLI), python3 >= 3.8, zip, node(可选)
+# 依赖：clang/lld/llvm-objcopy + libfdt (selector), aarch64-linux-gnu-gcc + gcc (CLI), python3 >= 3.8, zip, node (run_tests.sh)
 bash build_all.sh          # 一键构建 selector + CLI + pogo_fw.lz4 + 全部发布产物至 build/release-dist/
 bash tests/run_tests.sh    # 运行 12 阶段自闭环测试（可选 PIANO_REAL_IMAGES_DIR 跑真实镜像 C/Python 逐字节对拍）
 ```

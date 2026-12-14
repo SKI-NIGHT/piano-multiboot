@@ -14,10 +14,20 @@ const I18N = {
     bootTitle: '默认启动条目',
     bootSub: '选择下次开机的默认启动项',
     bootVolHint: '开机logo出现后按任意音量键可进入多系统选单',
+    usbChargerTitle: '关机插电自动进入充电模式',
+    usbChargerDesc: '其他系统关机或拔线关机后插电，直接进入原厂充电界面（长按电源键正常开机）',
+    usbChargerNeedCore: '当前 BOOT 中的多系统 Selector 与模块版本不一致，请先同步上方引导组件后再启用',
+    usbChargerChecking: '正在校验引导组件版本…',
+    usbChargerOnOk: '已开启关机插电自动充电模式',
+    usbChargerOffOk: '已关闭关机插电自动充电模式（恢复官方插电自动开机）',
     gotoEntries: '管理条目 ›',
     gotoEntriesImport: '前往条目管理导入镜像',
-    capStagedNote: '尚未写入 BOOT · 待安装队列已选 {count} 项（约 {size}），点击上方「立即安装」即可生效',
+    gotoEntriesManage: '管理待安装条目',
+    capStagedNote: '尚未写入 BOOT · 待安装队列已选 {count} 项（约 {size}），点击上方「{action}」即可生效',
+    capStagedNoActionNote: '尚未写入 BOOT · 待安装队列已选 {count} 项（约 {size}）',
     capEmptyNote: '尚未安装多系统引导 · 点击下方「+ 新增」导入首个 UEFI / 系统镜像',
+    capEmptyMigrateNote: '当前为 SunUEFI 合体引导 · 可直接点击上方「立即升级」保留 LINUX，或点下方「+ 新增」添加其他镜像',
+    capForeignNote: '检测到不支持的外部引导，请先刷回同版本原厂 BOOT 再安装 MultiBoot v2',
     optMenu: '多系统选单',
     optMenuDesc: '5 秒自动进 Android',
     routeDefaultPrefix: '默认 ',
@@ -32,12 +42,18 @@ const I18N = {
     entriesSub: '增删条目、瞬时显示/隐藏、统一升级任意 UEFI / AuxOS',
     entriesSubStaging: '安装前可自由增删要导入的 UEFI / 系统镜像（已选 {count} 项 · 约 {size}，暂不写入 BOOT）',
     entriesSubStagingEmpty: '尚未选择任何条目，点击右上角「+ 新增」导入 .uefi / SunUEFI / AuxiliaryOS / UEFI 镜像',
+    entriesSubMigrateEmpty: '可直接点击上方「立即升级」保留原 SunUEFI 的 LINUX，或点右上角「+ 新增」添加更多镜像',
+    entriesSubForeign: '当前 BOOT 存在不支持的外部引导，需先刷回同版本原厂 BOOT 后才可编辑或安装',
     addEntryBtn: '+ 新增',
     androidFixedDesc: '原厂 Android GKI 内核 · 始终包含',
     hiddenTag: '已隐藏',
     stagedTag: '待安装',
     bootEmptyTitle: '当前为原厂 Android 引导',
     bootEmptyDesc: '尚未安装多系统引导到 BOOT；安装完成后此处将自动同步已装入的系统条目',
+    bootEmptyMigrateTitle: '当前为 SunUEFI 合体引导',
+    bootEmptyMigrateDesc: '尚未升级至 MultiBoot v2；点击上方「立即升级」完成迁移后，此处将同步全部系统条目',
+    bootEmptyForeignTitle: '检测到不支持的外部引导',
+    bootEmptyForeignDesc: '为保证安全，请先刷回同版本原厂 BOOT 后再安装 MultiBoot v2',
     chipStagedCount: '待装 {n} UEFI',
     chipStagedEmpty: '未选 UEFI',
     actHide: '在选单中隐藏',
@@ -104,21 +120,25 @@ const I18N = {
     otaInProgTitle: '系统更新写入中 ({slot})…',
     otaInProgDesc: '请等系统提示重启后再点刷新',
     otaPostTitle: '系统已更新为原厂引导',
-    otaPostDesc: '一键重新安装多系统引导',
+    otaPostDesc: '一键恢复写入已缓存的 {count} 个条目（{names}）到槽位 {slot}',
     otaPostBtn: '一键恢复',
+    otaPostConfirmTitle: '恢复 MultiBoot v2 到槽位 {slot}？',
+    otaPostConfirmBody: '将保留当前 Android 原厂内核并恢复写入 {count} 个缓存条目（{names}），写入后自动 96 MB 读回校验。',
     otaNotInstTitle: '尚未安装多系统引导',
-    otaNotInstDesc: '已在「条目管理」暂存镜像，确认后一键写入槽位 {slot}',
+    otaNotInstDesc: '已暂存 {count} 个条目（{names}），确认后一键写入槽位 {slot}',
     otaNotInstEmptyDesc: '请先在「条目管理」导入至少一个 UEFI / 系统镜像后再安装',
     otaNotInstBtn: '立即安装',
     otaGoImportBtn: '去导入条目',
     otaMigTitle: '可一键无损升级为 MultiBoot v2',
-    otaMigDesc: '已校验原厂内核，升级将自动保留并导入原 SunUEFI 中的 LINUX 条目（可同时合并下方已暂存条目）',
+    otaMigDesc: '已校验原厂内核，升级将自动保留并导入原 SunUEFI 中的 LINUX 条目',
+    otaMigStagedDesc: '已校验原厂内核，升级将一并写入「条目管理」中的 {count} 个条目（{names}），并自动保留去重原 SunUEFI 的 LINUX',
     otaMigBtn: '立即升级',
-    otaMigConfirmBody: '将无损还原原厂内核并升级至 MultiBoot v2，同时自动保留并导入原 SunUEFI 中的 LINUX 条目。',
+    otaMigConfirmBody: '将无损还原原厂内核并升级至 MultiBoot v2，自动保留并导入原 SunUEFI 中的 LINUX 条目，写入后自动 96 MB 读回校验。',
+    otaMigConfirmStagedBody: '将无损还原原厂内核并升级至 MultiBoot v2，一并写入「条目管理」中的 {count} 个条目（{names}）并自动保留去重原 SunUEFI 的 LINUX，写入后自动 96 MB 读回校验。',
     otaMigAutoImportedOk: '已升级至 MultiBoot v2，并自动导入保留条目：{names}',
-    otaCoreTitle: '引导组件可更新',
-    otaCoreDesc: '待更新组件：{components}。保留当前已安装条目。',
-    otaCoreBtn: '更新引导组件',
+    otaCoreTitle: '引导组件待同步',
+    otaCoreDesc: '检测到 {components} 与当前模块版本不一致；同步后保留全部已安装条目。',
+    otaCoreBtn: '同步引导组件',
     otaComponentSelector: '多系统 Selector',
     otaComponentPogo: 'Pogo 键盘固件',
     entryCacheErrorTitle: '引导条目缓存更新失败',
@@ -180,10 +200,20 @@ const I18N = {
     bootTitle: 'Default Boot Entry',
     bootSub: 'Choose what starts by default on next boot',
     bootVolHint: 'Press any volume key after the boot logo appears to enter the multi-boot menu',
+    usbChargerTitle: 'Auto Off-Mode Charging on Plug-In',
+    usbChargerDesc: 'Enter stock charging screen when plugged in after shutdown from any OS (power key boots normally)',
+    usbChargerNeedCore: 'Installed MultiBoot Selector differs from this module. Sync boot components above to enable.',
+    usbChargerChecking: 'Checking boot component version…',
+    usbChargerOnOk: 'Enabled auto off-mode charging on USB plug-in',
+    usbChargerOffOk: 'Disabled auto off-mode charging (stock auto-boot on plug-in)',
     gotoEntries: 'Manage ›',
     gotoEntriesImport: 'Go to Entries to Import',
-    capStagedNote: 'Not flashed yet · {count} staged ({size}). Tap Install Now above to write BOOT.',
+    gotoEntriesManage: 'Manage Staged Entries',
+    capStagedNote: 'Not flashed yet · {count} staged ({size}). Tap "{action}" above to write BOOT.',
+    capStagedNoActionNote: 'Not flashed yet · {count} staged ({size}).',
     capEmptyNote: 'MultiBoot not installed yet · Tap "+ Add" below to import your first UEFI / OS image.',
+    capEmptyMigrateNote: 'SunUEFI combined BOOT detected · Tap "Upgrade Now" above to keep LINUX, or tap "+ Add" below for more entries.',
+    capForeignNote: 'Unsupported external wrapper detected. Flash the matching stock BOOT before installing MultiBoot v2.',
     optMenu: 'Multi-Boot Menu',
     optMenuDesc: 'Auto Android in 5s',
     routeDefaultPrefix: 'Default ',
@@ -198,12 +228,18 @@ const I18N = {
     entriesSub: 'Add/remove entries, instant show/hide, upgrade any UEFI / AuxOS',
     entriesSubStaging: 'Import UEFI / OS images before install ({count} selected · ~{size}, not flashed yet)',
     entriesSubStagingEmpty: 'No entries selected yet. Tap "+ Add" to import a .uefi / SunUEFI / AuxiliaryOS / UEFI image.',
+    entriesSubMigrateEmpty: 'Tap "Upgrade Now" above to keep the SunUEFI LINUX entry, or tap "+ Add" to stage more images.',
+    entriesSubForeign: 'Unsupported external BOOT wrapper detected. Flash stock BOOT before editing or installing.',
     addEntryBtn: '+ Add',
     androidFixedDesc: 'Stock Android GKI kernel · Always included',
     hiddenTag: 'Hidden',
     stagedTag: 'Staged',
     bootEmptyTitle: 'Running Stock Android BOOT',
     bootEmptyDesc: 'MultiBoot is not installed yet. Boot targets will sync automatically after installation.',
+    bootEmptyMigrateTitle: 'Running SunUEFI Combined BOOT',
+    bootEmptyMigrateDesc: 'Not upgraded to MultiBoot v2 yet. Tap "Upgrade Now" above to migrate and sync all boot entries here.',
+    bootEmptyForeignTitle: 'Unsupported External BOOT Wrapper',
+    bootEmptyForeignDesc: 'For safety, flash the matching stock BOOT before installing MultiBoot v2.',
     chipStagedCount: '{n} UEFI staged',
     chipStagedEmpty: 'No UEFI selected',
     actHide: 'Hide from menu',
@@ -270,21 +306,25 @@ const I18N = {
     otaInProgTitle: 'OTA Installing ({slot})…',
     otaInProgDesc: 'Wait until system prompts to reboot',
     otaPostTitle: 'Stock BOOT After Update',
-    otaPostDesc: 'Restore MultiBoot in one tap',
+    otaPostDesc: 'Restore {count} cached entries ({names}) to slot {slot} in one tap',
     otaPostBtn: 'Restore Now',
+    otaPostConfirmTitle: 'Restore MultiBoot v2 to Slot {slot}?',
+    otaPostConfirmBody: 'Wraps stock Android kernel with {count} cached entries ({names}) and verifies full 96 MB readback.',
     otaNotInstTitle: 'MultiBoot Not Installed Yet',
-    otaNotInstDesc: 'Staged entries ready — install MultiBoot v2 to slot {slot}',
+    otaNotInstDesc: '{count} staged entries ({names}) ready — write MultiBoot v2 to slot {slot}',
     otaNotInstEmptyDesc: 'Import at least one UEFI / OS image on the Entries page before installing',
     otaNotInstBtn: 'Install Now',
     otaGoImportBtn: 'Go to Entries',
     otaMigTitle: 'Ready to Upgrade to MultiBoot v2',
-    otaMigDesc: 'Stock kernel verified; upgrading automatically preserves and imports the SunUEFI LINUX entry (merging any staged entries)',
+    otaMigDesc: 'Stock kernel verified; upgrading automatically preserves and imports the SunUEFI LINUX entry',
+    otaMigStagedDesc: 'Stock kernel verified; upgrading writes {count} staged entries ({names}) and keeps/deduplicates the SunUEFI LINUX entry',
     otaMigBtn: 'Upgrade Now',
-    otaMigConfirmBody: 'Losslessly upgrades to MultiBoot v2 while automatically preserving and importing the SunUEFI LINUX entry.',
+    otaMigConfirmBody: 'Losslessly upgrades to MultiBoot v2 while automatically preserving and importing the SunUEFI LINUX entry, with full 96 MB readback verification.',
+    otaMigConfirmStagedBody: 'Losslessly upgrades to MultiBoot v2, writes {count} staged entries ({names}) while keeping/deduplicating the SunUEFI LINUX entry, and verifies full 96 MB readback.',
     otaMigAutoImportedOk: 'Upgraded to MultiBoot v2 and auto-imported: {names}',
-    otaCoreTitle: 'Boot Component Updates',
-    otaCoreDesc: 'Updates available for {components}. Installed entries will be kept.',
-    otaCoreBtn: 'Update Boot Components',
+    otaCoreTitle: 'Boot Components Out of Sync',
+    otaCoreDesc: '{components} in BOOT differs from this module. Syncing keeps all installed entries.',
+    otaCoreBtn: 'Sync Boot Components',
     otaComponentSelector: 'MultiBoot Selector',
     otaComponentPogo: 'Pogo keyboard firmware',
     entryCacheErrorTitle: 'Could Not Refresh the Entry Cache',
@@ -519,11 +559,17 @@ function renderBootModes(st) {
   const live = installedEntries(st);
   const actionBar = $('boot-action-bar');
   const volHint = $('boot-vol-hint');
+  const usbRow = $('boot-usb-chg-row');
+  const usbChk = $('chk-usb-charger');
 
   /* Boot mode list is strictly bound to entries actually installed in BOOT */
   if (!st || !st.wrapped || live.length === 0) {
     if (actionBar) actionBar.classList.add('hidden');
     if (volHint) volHint.classList.add('hidden');
+    if (usbRow) usbRow.classList.add('hidden');
+    const foreignBlocked = !!(st && st.foreign_wrapper && !st.foreign_restorable);
+    const isMigrate = !!(st && st.ota_state === 'migrate_multiboot');
+    const cfgs = (st && Array.isArray(st.config_entries)) ? st.config_entries : [];
     const empty = document.createElement('div');
     empty.className = 'mode-empty';
     empty.innerHTML =
@@ -531,13 +577,21 @@ function renderBootModes(st) {
       '<div class="tile-icon and-ic" aria-hidden="true">' + ICON_SVG.android + '</div>' +
       '<div class="tile-copy"><strong></strong><span class="tile-desc"></span></div>' +
       '</div>';
-    empty.querySelector('strong').textContent = t('bootEmptyTitle');
-    empty.querySelector('.tile-desc').textContent = t('bootEmptyDesc');
-    if (st && !st.wrapped) {
+    empty.querySelector('strong').textContent = foreignBlocked
+      ? t('bootEmptyForeignTitle')
+      : isMigrate
+        ? t('bootEmptyMigrateTitle')
+        : t('bootEmptyTitle');
+    empty.querySelector('.tile-desc').textContent = foreignBlocked
+      ? t('bootEmptyForeignDesc')
+      : isMigrate
+        ? t('bootEmptyMigrateDesc')
+        : t('bootEmptyDesc');
+    if (st && !st.wrapped && !foreignBlocked) {
       const goBtn = document.createElement('button');
       goBtn.type = 'button';
       goBtn.className = 'btn soft full';
-      goBtn.textContent = t('gotoEntriesImport');
+      goBtn.textContent = cfgs.length > 0 ? t('gotoEntriesManage') : t('gotoEntriesImport');
       goBtn.addEventListener('click', () => switchPage('entries'));
       empty.appendChild(goBtn);
     }
@@ -546,6 +600,22 @@ function renderBootModes(st) {
   }
 
   if (actionBar) actionBar.classList.remove('hidden');
+  if (usbRow && usbChk) {
+    const selChecking = typeof st.same_selector !== 'boolean';
+    const selMatched = st.same_selector === true;
+    const curOn = !!st.usb_charger_mode;
+    const canToggleUsb = !busy && st.wrapped && !selChecking && (selMatched || curOn);
+    usbRow.classList.remove('hidden');
+    usbRow.classList.toggle('disabled', !canToggleUsb);
+    usbChk.checked = curOn;
+    usbChk.disabled = !canToggleUsb;
+    const descEl = $('usb-charger-desc');
+    if (descEl) {
+      descEl.textContent = selChecking
+        ? t('usbChargerChecking')
+        : (!selMatched ? t('usbChargerNeedCore') : t('usbChargerDesc'));
+    }
+  }
 
   /* Ensure selectedTarget still exists in live BOOT entries */
   if (selectedTarget !== 'menu' && !live.some((e) => ('entry:' + e.id) === selectedTarget)) {
@@ -723,6 +793,7 @@ function renderState() {
   const entries = mergedEntries(st);
   const cfgEntries = (st && Array.isArray(st.config_entries)) ? st.config_entries : [];
   const cfgBytes = cfgEntries.reduce((acc, c) => acc + Number(c.bytes || 0), 0);
+  const cfgNames = cfgEntries.map((c) => c.name).join(' / ');
 
   if (!st) {
     dot.className = 'dot warn'; head.textContent = t('reading');
@@ -774,10 +845,12 @@ function renderState() {
 
   /* Dynamic subtitle for Entries section (staging vs live installed) */
   const subEl = $('entries-sub');
-  if (st && !st.wrapped) {
+  if (foreignBlocked) {
+    subEl.textContent = t('entriesSubForeign');
+  } else if (st && !st.wrapped) {
     subEl.textContent = cfgEntries.length > 0
       ? fmt('entriesSubStaging', { count: cfgEntries.length, size: fmtSize(cfgBytes) })
-      : t('entriesSubStagingEmpty');
+      : (otaState === 'migrate_multiboot' ? t('entriesSubMigrateEmpty') : t('entriesSubStagingEmpty'));
   } else {
     subEl.textContent = t('entriesSub');
   }
@@ -800,9 +873,20 @@ function renderState() {
   } else {
     capWrap.classList.add('hidden');
     if (st && !st.wrapped) {
-      capNote.textContent = cfgEntries.length > 0
-        ? fmt('capStagedNote', { count: cfgEntries.length, size: fmtSize(cfgBytes) })
-        : t('capEmptyNote');
+      if (foreignBlocked) {
+        capNote.textContent = t('capForeignNote');
+      } else if (cfgEntries.length > 0) {
+        const topActLbl = !st.kernel_matches_running ? ''
+          : otaState === 'migrate_multiboot' ? t('otaMigBtn')
+          : otaState === 'post_reboot_ota' ? t('otaPostBtn')
+          : otaState === 'not_installed' ? t('otaNotInstBtn')
+          : '';
+        capNote.textContent = topActLbl
+          ? fmt('capStagedNote', { count: cfgEntries.length, size: fmtSize(cfgBytes), action: topActLbl })
+          : fmt('capStagedNoActionNote', { count: cfgEntries.length, size: fmtSize(cfgBytes) });
+      } else {
+        capNote.textContent = otaState === 'migrate_multiboot' ? t('capEmptyMigrateNote') : t('capEmptyNote');
+      }
       capNote.classList.remove('hidden');
     } else {
       capNote.classList.add('hidden');
@@ -846,7 +930,7 @@ function renderState() {
       otaCard.className = 'card ota-card';
       otaTitle.textContent = t('otaNotInstTitle');
       otaDesc.textContent = cfgEntries.length > 0
-        ? fmt('otaNotInstDesc', { slot: st.slot || '' })
+        ? fmt('otaNotInstDesc', { count: cfgEntries.length, names: cfgNames, slot: st.slot || '' })
         : t('otaNotInstEmptyDesc');
       if (cfgEntries.length === 0 && activePage === 'boot') {
         otaBtn.textContent = t('otaGoImportBtn');
@@ -862,7 +946,9 @@ function renderState() {
     } else if (otaState === 'post_reboot_ota') {
       otaCard.className = 'card ota-card';
       otaTitle.textContent = t('otaPostTitle');
-      otaDesc.textContent = cfgEntries.length > 0 ? t('otaPostDesc') : t('otaNotInstEmptyDesc');
+      otaDesc.textContent = cfgEntries.length > 0
+        ? fmt('otaPostDesc', { count: cfgEntries.length, names: cfgNames, slot: st.slot || '' })
+        : t('otaNotInstEmptyDesc');
       if (cfgEntries.length === 0 && activePage === 'boot') {
         otaBtn.textContent = t('otaGoImportBtn');
         otaBtn.classList.remove('hidden');
@@ -877,7 +963,9 @@ function renderState() {
     } else if (otaState === 'migrate_multiboot') {
       otaCard.className = 'card ota-card';
       otaTitle.textContent = t('otaMigTitle');
-      otaDesc.textContent = t('otaMigDesc');
+      otaDesc.textContent = cfgEntries.length > 0
+        ? fmt('otaMigStagedDesc', { count: cfgEntries.length, names: cfgNames })
+        : t('otaMigDesc');
       otaBtn.textContent = t('otaMigBtn');
       otaBtn.classList.remove('hidden');
       pendingOtaFn = triggerInstallActive;
@@ -1017,6 +1105,7 @@ function applyRequestDelta(res) {
   if (typeof res.target_name === 'string') curStatus.target_name = res.target_name;
   if (typeof res.sequence === 'number') curStatus.sequence = res.sequence;
   if (typeof res.hidden_mask === 'number') curStatus.hidden_mask = res.hidden_mask;
+  if (typeof res.usb_charger_mode === 'boolean') curStatus.usb_charger_mode = res.usb_charger_mode;
   if (Array.isArray(res.entries) && res.entries.length > 0) curStatus.entries = res.entries;
   const tNum = Number(curStatus.target || 0);
   selectedTarget = tNum === 0 ? 'menu' : ('entry:' + (tNum - 1));
@@ -1037,6 +1126,7 @@ function applyHeavyDelta(res, action) {
     curStatus.entries = [];
     curStatus.entry_count = 0;
     curStatus.hidden_mask = 0;
+    curStatus.usb_charger_mode = false;
     curStatus.target = 0;
     curStatus.target_name = 'none';
     curStatus.boot_used_bytes = 0;
@@ -1067,6 +1157,7 @@ function applyHeavyDelta(res, action) {
   }
   if (typeof res.entry_count === 'number') curStatus.entry_count = res.entry_count;
   if (typeof res.hidden_mask === 'number') curStatus.hidden_mask = res.hidden_mask;
+  if (typeof res.usb_charger_mode === 'boolean') curStatus.usb_charger_mode = res.usb_charger_mode;
   if (typeof res.target === 'number') {
     curStatus.target = res.target;
     selectedTarget = res.target === 0 ? 'menu' : ('entry:' + (res.target - 1));
@@ -1186,6 +1277,29 @@ async function toggleEntryHidden(entry) {
     if (curStatus && curStatus.other_wrapped) refresh(false);
   } catch (e) {
     showToast(e.message || t('failed'), 'err');
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function toggleUsbChargerMode(nextOn) {
+  if (Date.now() < modalGuardUntil || !curStatus || !curStatus.wrapped) return;
+  if (nextOn && curStatus.same_selector !== true) {
+    const chk = $('chk-usb-charger');
+    if (chk) chk.checked = !!curStatus.usb_charger_mode;
+    showToast(t('usbChargerNeedCore'), 'err');
+    return;
+  }
+  setBusy(true);
+  try {
+    const res = await execAction('set-usb-charger', nextOn ? '1' : '0');
+    applyRequestDelta(res);
+    showToast(t(nextOn ? 'usbChargerOnOk' : 'usbChargerOffOk'), 'ok');
+    if (curStatus && curStatus.other_wrapped) refresh(false);
+  } catch (e) {
+    showToast(e.message || t('failed'), 'err');
+    const chk = $('chk-usb-charger');
+    if (chk) chk.checked = !!curStatus.usb_charger_mode;
   } finally {
     setBusy(false);
   }
@@ -1493,7 +1607,8 @@ function closeConfirm() {
 }
 
 async function refresh(useFastFirst = true) {
-  /* Stage 1: Instant 16 KiB fast-status (~30 ms) so UI paints immediately on open */
+  /* Stage 1: Instant fast-status (~60 ms) reads live BOOT metadata + selector/pogo
+   * match directly, reusing last-check.json when unchanged in this boot session. */
   if (useFastFirst && !curStatus) {
     deepLoading = true;
     renderState();
@@ -1507,17 +1622,38 @@ async function refresh(useFastFirst = true) {
         } else {
           selectedTarget = 'menu';
         }
+        if (fast.needs_deep_check === false) {
+          deepLoading = false;
+          renderState();
+          return;
+        }
         renderState();
       }
     } catch (_) {
       /* fall through to full quick-status */
     }
   }
-  /* Stage 2: Non-blocking deep check (exact 96 MiB integrity + B-slot OTA detection) */
+  /* Stage 2: Non-blocking deep check (full 96 MiB integrity + B-slot OTA detection) */
   deepLoading = true;
   renderState();
   try {
     const st = await execAction('quick-status');
+    /* Never clobber newer atomic request-page mutations made while deep check ran */
+    if (curStatus && curStatus.wrapped && st && st.wrapped &&
+        curStatus.generation && curStatus.generation === st.generation &&
+        Number(curStatus.sequence || 0) > Number(st.sequence || 0)) {
+      st.sequence = curStatus.sequence;
+      st.target = curStatus.target;
+      st.target_name = curStatus.target_name;
+      st.hidden_mask = curStatus.hidden_mask;
+      st.usb_charger_mode = curStatus.usb_charger_mode;
+      if (Array.isArray(st.entries)) {
+        const hm = Number(st.hidden_mask || 0);
+        st.entries.forEach((e) => {
+          if (Number(e.id) > 0) e.hidden = ((hm & (1 << Number(e.id))) !== 0);
+        });
+      }
+    }
     curStatus = st;
     if (st.wrapped) {
       const tNum = Number(st.target || 0);
@@ -1532,7 +1668,7 @@ async function refresh(useFastFirst = true) {
 }
 
 function bootComponentUpdates(st) {
-  if (!st || !st.wrapped || st.partial) return [];
+  if (!st || !st.wrapped) return [];
   const updates = [];
   if (st.same_selector === false) updates.push(t('otaComponentSelector'));
   if (st.same_pogo === false) updates.push(t('otaComponentPogo'));
@@ -1545,13 +1681,17 @@ function triggerInstallActive() {
   const names = cfgs.map((c) => c.name).join(' / ');
   const updates = bootComponentUpdates(curStatus);
   const isMigrate = !!(curStatus && curStatus.ota_state === 'migrate_multiboot');
-  const title = updates.length ? t('otaCoreTitle') : isMigrate ? t('otaMigTitle') : !isWrapped
-    ? fmt('installFirstTitle', { slot: (curStatus && curStatus.slot) || '' })
+  const isPostOta = !!(curStatus && curStatus.ota_state === 'post_reboot_ota');
+  const slot = (curStatus && curStatus.slot) || '';
+  const title = updates.length ? t('otaCoreTitle')
+    : isMigrate ? t('otaMigTitle')
+    : isPostOta ? fmt('otaPostConfirmTitle', { slot })
+    : !isWrapped ? fmt('installFirstTitle', { slot })
     : t('installTitle');
   const body = updates.length ? fmt('otaCoreDesc', { components: updates.join(' / ') })
-    : isMigrate ? t('otaMigConfirmBody')
-    : (!isWrapped && cfgs.length > 0)
-    ? fmt('installFirstBody', { count: cfgs.length, names })
+    : isMigrate ? (cfgs.length > 0 ? fmt('otaMigConfirmStagedBody', { count: cfgs.length, names }) : t('otaMigConfirmBody'))
+    : (isPostOta && cfgs.length > 0) ? fmt('otaPostConfirmBody', { count: cfgs.length, names })
+    : (!isWrapped && cfgs.length > 0) ? fmt('installFirstBody', { count: cfgs.length, names })
     : t('installBody');
   openConfirm(title, body, async () => {
     await runBootOp({
@@ -1585,7 +1725,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('tab-entries').addEventListener('click', () => switchPage('entries'));
   $('btn-goto-entries').addEventListener('click', () => switchPage('entries'));
   $('btn-lang').addEventListener('click', () => { lang = lang === 'zh' ? 'en' : 'zh'; applyI18n(); });
-  $('btn-refresh').addEventListener('click', () => { showToast(''); refresh(); });
+  $('btn-refresh').addEventListener('click', () => { showToast(''); refresh(false); });
 
   $('btn-save').addEventListener('click', async () => {
     setBusy(true);
@@ -1600,6 +1740,8 @@ document.addEventListener('DOMContentLoaded', () => {
       setBusy(false);
     }
   });
+
+  $('chk-usb-charger').addEventListener('change', (e) => toggleUsbChargerMode(!!e.target.checked));
 
   $('btn-reboot').addEventListener('click', async () => {
     setBusy(true);

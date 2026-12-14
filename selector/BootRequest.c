@@ -19,7 +19,7 @@ uint32_t PianoBootRequestCrc32(const void *Record) {
 }
 
 static int Valid(const uint8_t *P, const uint8_t Generation[16], unsigned MaxTarget,
-                 uint64_t *Sequence, unsigned *Target, uint32_t *HiddenMask) {
+                 uint64_t *Sequence, unsigned *Target, uint32_t *HiddenMask, uint32_t *Flags) {
   static const uint8_t Magic[16] = "PIANO-NEXTv1\0\0\0";
   unsigned I, Nonzero = 0;
   for (I = 0; I < 16; ++I) {
@@ -27,49 +27,67 @@ static int Valid(const uint8_t *P, const uint8_t Generation[16], unsigned MaxTar
     Nonzero |= Generation[I];
   }
   uint32_t Ver = Le32(P + 16);
-  if (!Nonzero || (Ver != 1U && Ver != 2U) || Le32(P + 20) != PIANO_BOOT_REQUEST_RECORD_BYTES ||
+  if (!Nonzero || (Ver != 1U && Ver != 2U && Ver != 3U) ||
+      Le32(P + 20) != PIANO_BOOT_REQUEST_RECORD_BYTES ||
       Le32(P + 32) > MaxTarget || Le32(P + 36) != PianoBootRequestCrc32(P)) return 0;
-  uint32_t HMask = 0U;
+  uint32_t HMask = 0U, RFlags = 0U;
   if (Ver == 1U) {
     for (I = 56; I < 64; ++I) if (P[I]) return 0;
-  } else {
+  } else if (Ver == 2U) {
     HMask = Le32(P + 56) & ~1U; /* Bit 0 (Android) can never be hidden */
     if (Le32(P + 60) != 0U) return 0;
+  } else {
+    HMask = Le32(P + 56) & ~1U;
+    RFlags = Le32(P + 60);
+    if ((RFlags & ~PIANO_BOOT_REQ_FLAG_MASK) != 0U) return 0;
   }
   *Sequence = Le64(P + 24);
   *Target = Le32(P + 32);
   *HiddenMask = HMask;
-  return *Sequence || (*Target == PIANO_BOOT_REQUEST_MENU && HMask == 0U);
+  *Flags = RFlags;
+  return *Sequence || (*Target == PIANO_BOOT_REQUEST_MENU && HMask == 0U && RFlags == 0U);
 }
 
-void PianoBootRequestReadForCount(const void *Pages, const uint8_t Generation[16],
-                                  unsigned EntryCount,
-                                  unsigned *TargetOut, uint32_t *HiddenMaskOut) {
+void PianoBootRequestReadFull(const void *Pages, const uint8_t Generation[16],
+                              unsigned EntryCount,
+                              unsigned *TargetOut, uint32_t *HiddenMaskOut,
+                              uint32_t *FlagsOut) {
   const uint8_t *P = Pages;
   uint64_t Sequence[2] = {0, 0};
   unsigned Target[2] = {0, 0};
   uint32_t Hidden[2] = {0, 0};
+  uint32_t Flags[2] = {0, 0};
   unsigned MaxTarget = (EntryCount >= 1U && EntryCount <= PIANO_BOOT_REQUEST_MAX)
                          ? EntryCount : PIANO_BOOT_REQUEST_MAX;
   uint32_t ValidMask = (((1U << MaxTarget) - 1U) & ~1U);
   int First, Second;
   if (TargetOut) *TargetOut = PIANO_BOOT_REQUEST_MENU;
   if (HiddenMaskOut) *HiddenMaskOut = 0U;
+  if (FlagsOut) *FlagsOut = 0U;
   if (!P || !Generation) return;
-  First = Valid(P, Generation, MaxTarget, &Sequence[0], &Target[0], &Hidden[0]);
-  Second = Valid(P + PIANO_BOOT_REQUEST_PAGE_BYTES, Generation, MaxTarget, &Sequence[1], &Target[1], &Hidden[1]);
+  First = Valid(P, Generation, MaxTarget, &Sequence[0], &Target[0], &Hidden[0], &Flags[0]);
+  Second = Valid(P + PIANO_BOOT_REQUEST_PAGE_BYTES, Generation, MaxTarget, &Sequence[1], &Target[1], &Hidden[1], &Flags[1]);
   unsigned Pick = 0U;
   if (!First && !Second) return;
   if (!First) Pick = 1U;
   else if (!Second) Pick = 0U;
   else if (Sequence[0] == Sequence[1]) {
-    if (Target[0] != Target[1] || (Hidden[0] & ValidMask) != (Hidden[1] & ValidMask)) return;
+    if (Target[0] != Target[1] ||
+        (Hidden[0] & ValidMask) != (Hidden[1] & ValidMask) ||
+        Flags[0] != Flags[1]) return;
     Pick = 0U;
   } else {
     Pick = (Sequence[1] > Sequence[0]) ? 1U : 0U;
   }
   if (TargetOut) *TargetOut = Target[Pick];
   if (HiddenMaskOut) *HiddenMaskOut = Hidden[Pick] & ValidMask;
+  if (FlagsOut) *FlagsOut = Flags[Pick] & PIANO_BOOT_REQ_FLAG_MASK;
+}
+
+void PianoBootRequestReadForCount(const void *Pages, const uint8_t Generation[16],
+                                  unsigned EntryCount,
+                                  unsigned *TargetOut, uint32_t *HiddenMaskOut) {
+  PianoBootRequestReadFull(Pages, Generation, EntryCount, TargetOut, HiddenMaskOut, 0);
 }
 
 void PianoBootRequestRead(const void *Pages, const uint8_t Generation[16],

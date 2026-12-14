@@ -27,5 +27,14 @@ STATE_DIR=/data/adb/piano-multiboot
         "检测到 HyperOS OTA 已写入非活动槽位等待重启，可在重启前打开模块 WebUI 一键预装多系统引导。" \
         >/dev/null 2>&1 || true
       ;;
+    *)
+      if printf '%s' "$status" | grep -q '"wrapped":true' &&
+         { printf '%s' "$status" | grep -q '"same_selector":false' ||
+           printf '%s' "$status" | grep -q '"same_pogo":false'; }; then
+        cmd notification post -S bigtext -t "Piano 多系统引导" piano_multiboot_core \
+          "检测到当前槽位引导组件与模块不一致，打开模块 WebUI 可查看或一键同步。" \
+          >/dev/null 2>&1 || true
+      fi
+      ;;
   esac
 ) >/dev/null 2>&1 </dev/null &

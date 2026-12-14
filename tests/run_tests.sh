@@ -323,7 +323,7 @@ import hashlib, json, sys, zipfile
 from pathlib import Path
 dist, pogo, root = Path(sys.argv[1]), Path(sys.argv[2]).read_bytes(), Path(sys.argv[3])
 ver = next(l.split("=", 1)[1].strip() for l in (root / "module/module.prop").read_text().splitlines() if l.startswith("version="))
-assert ver == "2.0.0", ver
+assert ver == "2.1.0", ver
 lite = dist / f"Piano-MultiBoot-Lite-v{ver}.zip"
 pc = dist / f"piano-multiboot-offline-pc-v{ver}.zip"
 assert not list(dist.glob("piano-multiboot-cli-arm64-*")), "CLI tarball should not be packaged"
@@ -349,7 +349,7 @@ with zipfile.ZipFile(lite) as z:
         if n.endswith((".sh", ".prop", ".html", ".css", ".js", ".json", ".md")):
             assert b"\r\n" not in data, n
     assert b"getevent" not in files["customize.sh"] + files["common.sh"]
-    assert b"version=2.0.0" in files["module.prop"]
+    assert b"version=2.1.0" in files["module.prop"]
     assert b"updateJson=https://github.com/SKI-NIGHT/piano-multiboot/releases/latest/download/update.json" in files["module.prop"]
     check(files, "payload/")
 with zipfile.ZipFile(pc) as z:
@@ -439,6 +439,98 @@ PATH="$MBIN:$PATH" PIANO_STATE_DIR="$MSTATE" PIANO_BOOT_DIR="$MBOOT" \
   sh "$MMOD/manager.sh" restore-inactive > "$TMP/m-ro-inact.json"
 [ "$(sha "$MBOOT/boot_b")" = "$MSTOCK_SHA" ]
 chmod 755 "$MSTATE" "$NO_DIR"
+
+# 11e. Direct boot-sourced ops (cache-independent) + orphan GC
+# Wrap boot_a with 2 entries, then corrupt/wipe entries.conf + plant orphan files
+run_mgr reinstall >/dev/null
+mkdir -p "$MSTATE/entries/boot-cache.STALE1"
+printf 'junk' > "$MSTATE/entries/boot-cache.STALE1/old.uefi"
+printf 'junk' > "$MSTATE/entries/orphan-999.uefi"
+printf 'old.img\n' > "$MSTATE/entries/orphan-999.label"
+printf '# empty\n' > "$MSTATE/entries.conf"
+rm -f "$MSTATE/backup-generation.txt"
+# Reinstall & install-inactive MUST read directly from boot_a (preserving LINUX), NOT wipe entries!
+run_mgr reinstall > "$TMP/m-direct-reinst.json"
+grep -q '"entry_count":2' "$TMP/m-direct-reinst.json"
+grep -q '"name":"LINUX"' "$TMP/m-direct-reinst.json"
+grep -q '"selector_sha256":"' "$TMP/m-direct-reinst.json"
+[ ! -d "$MSTATE/entries/boot-cache.STALE1" ]
+[ ! -f "$MSTATE/entries/orphan-999.uefi" ]
+[ ! -f "$MSTATE/entries/orphan-999.label" ]
+run_mgr install-inactive > "$TMP/m-direct-inact.json"
+grep -q '"entry_count":2' "$TMP/m-direct-inact.json"
+run_mgr quick-status > "$TMP/m-qs-synced.json"
+grep -q '"ota_state":"pre_reboot_ota_patched"' "$TMP/m-qs-synced.json"
+run_mgr restore-inactive >/dev/null
+
+# 11f. set-usb-charger gating & customize.sh auto-upgrade-on-install ownership check
+run_mgr set-usb-charger 1 | grep -q '"usb_charger_mode":true'
+run_mgr switch entry:1 >/dev/null
+# Build a second module version MMOD2 with updated pogo_fw.lz4 (from pay2)
+MMOD2="$TMP/mmod2"
+mkdir -p "$MMOD2/bin" "$MMOD2/payload"
+cp -f "$ROOT"/module/*.sh "$ROOT/module/module.prop" "$MMOD2/"
+cp -f "$REPACK" "$REQ" "$MMOD2/bin/"
+cp -f "$TMP/pay2/selector.bin" "$TMP/pay2/pogo_fw.lz4" "$TMP/pay2/policy.json" "$MMOD2/payload/"
+run_mgr2() {
+  PATH="$MBIN:$PATH" PIANO_STATE_DIR="$MSTATE" PIANO_BOOT_DIR="$MBOOT" \
+    PIANO_FALLBACK_OP_DIR="$TMP/mfop" PIANO_CONFIRMED_UNLOCKED=1 \
+    sh "$MMOD2/manager.sh" "$@"
+}
+# Module-managed upgrade MMOD -> MMOD2 must auto-refresh boot_a and preserve entries/target/usb_charger
+[ "$(run_mgr2 auto-upgrade-on-install "$MMOD/payload")" = "updated:ok" ]
+# Without last-check.json, fast-status reports live same_selector/same_pogo + needs_deep_check=true
+run_mgr2 fast-status > "$TMP/m-fs-cold.json"
+grep -q '"same_selector":true' "$TMP/m-fs-cold.json"
+grep -q '"same_pogo":true' "$TMP/m-fs-cold.json"
+grep -q '"needs_deep_check":true' "$TMP/m-fs-cold.json"
+run_mgr2 quick-status > "$TMP/m-qs-upgraded.json"
+grep -q '"same_selector":true' "$TMP/m-qs-upgraded.json"
+grep -q '"same_pogo":true' "$TMP/m-qs-upgraded.json"
+grep -q '"target":2' "$TMP/m-qs-upgraded.json"
+grep -q '"usb_charger_mode":true' "$TMP/m-qs-upgraded.json"
+# After quick-status writes last-check.json, fast-status skips redundant deep checks!
+run_mgr2 fast-status > "$TMP/m-fs-warm.json"
+grep -q '"partial":false' "$TMP/m-fs-warm.json"
+grep -q '"needs_deep_check":false' "$TMP/m-fs-warm.json"
+grep -q '"same_selector":true' "$TMP/m-fs-warm.json"
+# Re-running same version skips write
+[ "$(run_mgr2 auto-upgrade-on-install "$MMOD2/payload")" = "skip:up_to_date" ]
+# Simulate user flashing an external / PC BOOT with different entries -> ownership check MUST skip overwrite
+"$REPACK" install --device "$TMP/mfx/stock.img" --payload-dir "$PAY" --entry "$TMP/shell.uefi" --output "$MBOOT/boot_a" >/dev/null
+EXT_SHA=$(sha "$MBOOT/boot_a")
+[ "$(run_mgr2 auto-upgrade-on-install "$MMOD/payload")" = "skip:external_boot" ]
+[ "$(sha "$MBOOT/boot_a")" = "$EXT_SHA" ]
+# Backup must have synced to the external BOOT's entry (UEFI SHELL)
+grep -q 'UEFI SHELL' "$MSTATE/entries.conf"
+# Simulate selector mismatch (MMOD3 with distinct selector bytes -> set-usb-charger 1 must be blocked, 0 allowed)
+MMOD3="$TMP/mmod3"
+mkdir -p "$MMOD3/bin" "$MMOD3/payload"
+cp -f "$ROOT"/module/*.sh "$ROOT/module/module.prop" "$MMOD3/"
+cp -f "$REPACK" "$REQ" "$MMOD3/bin/"
+cp -f "$PAY/pogo_fw.lz4" "$MMOD3/payload/"
+python3 - "$PAY" "$MMOD3/payload" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+sel = bytearray((src / "selector.bin").read_bytes())
+sel[-1] ^= 0x5A
+(dst / "selector.bin").write_bytes(bytes(sel))
+pol = json.loads((src / "policy.json").read_text())
+pol["selector_sha256"] = hashlib.sha256(bytes(sel)).hexdigest()
+(dst / "policy.json").write_text(json.dumps(pol))
+PY
+run_mgr3() {
+  PATH="$MBIN:$PATH" PIANO_STATE_DIR="$MSTATE" PIANO_BOOT_DIR="$MBOOT" \
+    PIANO_FALLBACK_OP_DIR="$TMP/mfop" PIANO_CONFIRMED_UNLOCKED=1 \
+    sh "$MMOD3/manager.sh" "$@"
+}
+must_fail run_mgr3 set-usb-charger 1
+run_mgr3 set-usb-charger 0 | grep -q '"usb_charger_mode":false'
+# On stock BOOT, auto-upgrade-on-install MUST return skip:not_wrapped and leave BOOT untouched
+cp -f "$TMP/mfx/stock.img" "$MBOOT/boot_a"
+[ "$(run_mgr2 auto-upgrade-on-install "$MMOD/payload")" = "skip:not_wrapped" ]
+[ "$(sha "$MBOOT/boot_a")" = "$MSTOCK_SHA" ]
 echo "Stage 11 PASSED"
 
 if [ -n "${PIANO_REAL_IMAGES_DIR:-}" ] && [ -d "$PIANO_REAL_IMAGES_DIR" ]; then

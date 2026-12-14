@@ -80,20 +80,20 @@ Every secondary OS/UEFI payload is normalized into a 4 KiB-aligned `PIANO-UEFIv1
 
 ---
 
-## 4. `PIANO-NEXTv1` v2 Atomic Request Pages (`8 KiB`)
+## 4. `PIANO-NEXTv1` v2/v3 Atomic Request Pages (`8 KiB`)
 
 Two consecutive 4 KiB pages at `PAGE + align4K(OriginalImageSize)` implement power-loss-safe ping-pong updates:
 
 - `0..15`: `"PIANO-NEXTv1\0\0\0\0"`
-- `16..23`: `Version=2`, `RecordBytes=64`
+- `16..23`: `Version` (`2` when `RequestFlags == 0`, `3` when `RequestFlags != 0`), `RecordBytes=64`
 - `24..31`: Monotonic `Sequence` (`uint64`)
 - `32..35`: `Target` (`0` = interactive menu, `1..6` = direct-boot `Entries[Target - 1]`)
 - `36..39`: IEEE CRC32 over bytes `0..63` (with bytes `36..39` zeroed)
 - `40..55`: `Generation[16]` (must equal `BundleSha256[0..15]`)
 - `56..59`: `HiddenMask` (`uint32`; bit `i` hides `Entries[i]` in chooser, bit `0` always forced `0`)
-- `60..63`: Reserved (`0`)
+- `60..63`: `RequestFlags` (`uint32`; v2 requires `0`; v3 bit `0` = `USB_CHARGER` off-mode charging intercept on cold USB/DC charger wakeup via `bootinfo.pureason`, injecting `androidboot.mode = "charger"` into `initrd` `bootconfig` and booting Entry `0`)
 
-On read, both pages are independently verified against `Generation` and CRC32; the valid page with the higher `Sequence` wins. Holding any volume key during boot overrides both `Target` and `HiddenMask`.
+On read, both pages are independently verified against `Generation` and CRC32; the valid page with the higher `Sequence` wins. Holding any volume key during boot overrides `Target`, `HiddenMask`, and `USB_CHARGER`.
 
 ---
 

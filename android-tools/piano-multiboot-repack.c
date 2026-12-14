@@ -589,15 +589,18 @@ static struct blob restore_multiv2_boot(const unsigned char *wrapped, struct mul
 }
 
 static void make_request_page_v2(unsigned char page[PAGE], const uint8_t gen[16],
-                                 uint64_t seq, uint32_t target, uint32_t hidden_mask) {
+                                 uint64_t seq, uint32_t target, uint32_t hidden_mask,
+                                 uint32_t request_flags) {
+  uint32_t rf = request_flags & PIANO_BOOT_REQ_FLAG_MASK;
   memset(page, 0, PAGE);
   memcpy(page, request_magic, 16);
-  put32(page + 16, 2u);
+  put32(page + 16, rf ? 3u : 2u);
   put32(page + 20, 64u);
   put64(page + 24, seq);
   put32(page + 32, target);
   memcpy(page + 40, gen, 16);
   put32(page + 56, hidden_mask & ~1u);
+  put32(page + 60, rf);
   put32(page + 36, PianoBootRequestCrc32(page));
 }
 
@@ -804,6 +807,49 @@ static uint32_t load_entries_file(const char *conf_path, struct entry_spec specs
   return count;
 }
 
+static void load_single_entry_spec(const char *dir, const struct entry_spec *spec,
+                                   struct loaded_entry *le,
+                                   const struct loaded_entry *existing, uint32_t existing_count,
+                                   int skip_index) {
+  memset(le, 0, sizeof(*le));
+  char full[1024];
+  int fn;
+  if (spec->path[0] == '/') fn = snprintf(full, sizeof(full), "%s", spec->path);
+  else fn = snprintf(full, sizeof(full), "%s/%s", dir, spec->path);
+  require(fn > 0 && (size_t)fn < sizeof(full), "entry path too long");
+  le->data = read_file_exact(full, 48u * 1024u * 1024u);
+  char err[160] = {0};
+  if (parse_uefi_pkg(le->data.data, le->data.size, &le->hdr, err, sizeof(err)) != 0) {
+    fprintf(stderr, "piano-multiboot-repack: invalid PIANO-UEFIv1 '%s': %s\n", full, err);
+    exit(1);
+  }
+  if (spec->name[0]) {
+    char nerr[160] = {0};
+    if (up_validate_entry_name(spec->name, le->name, nerr, sizeof(nerr)) != 0) {
+      fprintf(stderr, "piano-multiboot-repack: invalid entry name '%s': %s\n", spec->name, nerr);
+      exit(1);
+    }
+  } else {
+    up_sanitize_name(le->hdr.default_name, le->name, "UEFI");
+    if (!strcmp(le->name, "ANDROID")) {
+      fprintf(stderr, "piano-multiboot-repack: secondary entry cannot use reserved name 'ANDROID'\n");
+      exit(1);
+    }
+  }
+  for (uint32_t j = 0; j < existing_count; ++j) {
+    if ((int)j == skip_index) continue;
+    if (!strcmp(existing[j].name, le->name)) {
+      fprintf(stderr, "piano-multiboot-repack: duplicate OS entry name '%s'\n", le->name);
+      exit(1);
+    }
+  }
+  le->icon = spec->icon[0] ? up_parse_icon(spec->icon, le->hdr.icon_kind) : le->hdr.icon_kind;
+  uint32_t parsed_acc = parse_accent_hex(spec->accent);
+  le->accent = parsed_acc ? parsed_acc
+                          : (spec->icon[0] ? up_default_accent_for_icon(le->icon)
+                                           : (le->hdr.accent_rgb ? le->hdr.accent_rgb : up_default_accent_for_icon(le->icon)));
+}
+
 static struct payload_bundle_v2 load_payloads_v2(const char *dir,
                                                  const struct entry_spec *specs, uint32_t spec_count,
                                                  int use_explicit_specs) {
@@ -868,40 +914,7 @@ static struct payload_bundle_v2 load_payloads_v2(const char *dir,
 
   require(spec_count <= PIANO_MAX_ENTRIES - 1, "at most 5 secondary entries supported");
   for (uint32_t i = 0; i < spec_count; ++i) {
-    char full[512];
-    if (specs[i].path[0] == '/') snprintf(full, sizeof(full), "%s", specs[i].path);
-    else snprintf(full, sizeof(full), "%s/%s", dir, specs[i].path);
-    struct loaded_entry *le = &pb.sec[pb.sec_count];
-    le->data = read_file_exact(full, 48u * 1024u * 1024u);
-    char err[160] = {0};
-    if (parse_uefi_pkg(le->data.data, le->data.size, &le->hdr, err, sizeof(err)) != 0) {
-      fprintf(stderr, "piano-multiboot-repack: invalid PIANO-UEFIv1 '%s': %s\n", full, err);
-      exit(1);
-    }
-    if (specs[i].name[0]) {
-      char nerr[160] = {0};
-      if (up_validate_entry_name(specs[i].name, le->name, nerr, sizeof(nerr)) != 0) {
-        fprintf(stderr, "piano-multiboot-repack: invalid entry name '%s': %s\n", specs[i].name, nerr);
-        exit(1);
-      }
-    } else {
-      up_sanitize_name(le->hdr.default_name, le->name, "UEFI");
-      if (!strcmp(le->name, "ANDROID")) {
-        fprintf(stderr, "piano-multiboot-repack: secondary entry cannot use reserved name 'ANDROID'\n");
-        exit(1);
-      }
-    }
-    for (uint32_t j = 0; j < pb.sec_count; ++j) {
-      if (!strcmp(pb.sec[j].name, le->name)) {
-        fprintf(stderr, "piano-multiboot-repack: duplicate OS entry name '%s'\n", le->name);
-        exit(1);
-      }
-    }
-    le->icon = specs[i].icon[0] ? up_parse_icon(specs[i].icon, le->hdr.icon_kind) : le->hdr.icon_kind;
-    uint32_t parsed_acc = parse_accent_hex(specs[i].accent);
-    le->accent = parsed_acc ? parsed_acc
-                            : (specs[i].icon[0] ? up_default_accent_for_icon(le->icon)
-                                                : (le->hdr.accent_rgb ? le->hdr.accent_rgb : up_default_accent_for_icon(le->icon)));
+    load_single_entry_spec(dir, &specs[i], &pb.sec[pb.sec_count], pb.sec, pb.sec_count, -1);
     pb.sec_count++;
   }
 
@@ -936,6 +949,7 @@ static int resolve_target_for_bundle(const char *arg, const struct payload_bundl
 static struct blob build_multiv2_boot(const unsigned char *stock, const struct payload_bundle_v2 *pb,
                                       int have_target, uint32_t target,
                                       int have_hidden, uint32_t hidden_mask,
+                                      int opt_usb_charger,
                                       const unsigned char *saved_req, int have_saved_req,
                                       const PIANO_MULTI_META *previous,
                                       const uint8_t (*prev_payload_sha)[32],
@@ -1020,10 +1034,12 @@ static struct blob build_multiv2_boot(const unsigned char *stock, const struct p
   uint32_t valid_hmask = ((1u << entry_count) - 1u) & ~1u;
   uint32_t init_t = PIANO_BOOT_REQUEST_MENU;
   uint32_t init_h = 0u;
+  uint32_t init_f = 0u;
   if (have_saved_req) {
-    uint32_t prev_t = 0, prev_h = 0;
-    PianoBootRequestReadForCount(saved_req, previous->BundleSha256, previous->EntryCount, &prev_t, &prev_h);
+    uint32_t prev_t = 0, prev_h = 0, prev_f = 0;
+    PianoBootRequestReadFull(saved_req, previous->BundleSha256, previous->EntryCount, &prev_t, &prev_h, &prev_f);
     if (prev_t == 1u) init_t = 1u;
+    init_f = prev_f & PIANO_BOOT_REQ_FLAG_MASK;
     for (uint32_t old_id = 1; old_id < previous->EntryCount; ++old_id) {
       uint32_t matched = 0u;
       for (uint32_t new_id = 1; new_id < entry_count; ++new_id) {
@@ -1053,9 +1069,12 @@ static struct blob build_multiv2_boot(const unsigned char *stock, const struct p
     init_t = target;
   }
   if (have_hidden) init_h = hidden_mask & valid_hmask;
+  if (opt_usb_charger == 1) init_f |= PIANO_BOOT_REQ_FLAG_USB_CHARGER;
+  else if (opt_usb_charger == 0) init_f &= ~PIANO_BOOT_REQ_FLAG_USB_CHARGER;
+  init_f &= PIANO_BOOT_REQ_FLAG_MASK;
 
   unsigned char rp[PAGE];
-  make_request_page_v2(rp, pb->bundle_sha, (init_t || init_h) ? 1u : 0u, init_t, init_h);
+  make_request_page_v2(rp, pb->bundle_sha, (init_t || init_h || init_f) ? 1u : 0u, init_t, init_h, init_f);
   memcpy(k + req_off, rp, PAGE);
   memcpy(k + req_off + PAGE, rp, PAGE);
 
@@ -1194,6 +1213,11 @@ int main(int argc, char **argv) {
          "  --device PATH           96 MiB BOOT block device or file\n"
          "  --payload-dir DIR       directory with policy.json, selector.bin and pogo_fw.lz4\n"
          "  --entries-file CONF     entries.conf listing secondary OS entries (KEY|NAME|ICON|ACCENT|PATH)\n"
+         "  --entries-from-boot IMG read existing secondary entries directly from a PIANO-MULTIv2 BOOT\n"
+         "  --append-entry SPEC     with --entries-from-boot, append one secondary entry\n"
+         "  --replace-entry-id N    with --entries-from-boot and --replace-entry, replace entry 1..5\n"
+         "  --replace-entry SPEC    replacement entry for --replace-entry-id\n"
+         "  --remove-entry-id N     with --entries-from-boot, remove entry 1..5\n"
          "  export-entries --device BOOT --output DIR  export entries into an existing empty directory\n"
          "  --entry-id N            AuxiliaryOS entry number for windows-direct[-info]\n"
          "  --entry-output PATH     also save the modified AuxiliaryOS .uefi\n"
@@ -1206,6 +1230,7 @@ int main(int argc, char **argv) {
          "  --windows-menu-seconds N  show AuxiliaryOS menu for 0..60 seconds before direct boot\n"
          "  --target menu|entry:0..5|<name>   set initial boot target\n"
          "  --hidden-mask MASK      set initial hidden bitmask\n"
+         "  --usb-charger 0|1       force off-mode charging on cold USB charger wakeup\n"
          "  --output FILE | --execute\n"
          "  --require-running-kernel [--expect-kernel-banner STR]");
     return 0;
@@ -1214,10 +1239,14 @@ int main(int argc, char **argv) {
   const char *action = argv[1];
   const char *device = NULL, *payload_dir = NULL, *output = NULL, *target_arg = NULL;
   const char *entries_file = NULL, *expect_banner = NULL, *entry_output = NULL;
-  uint32_t entry_id = 0;
+  const char *entries_from_boot = NULL;
+  uint32_t entry_id = 0, replace_entry_id = 0, remove_entry_id = 0;
+  int have_append_entry = 0, have_replace_entry = 0;
+  struct entry_spec append_spec = {0}, replace_spec = {0};
   const char *in_file = NULL, *opt_name = NULL, *opt_icon = NULL, *opt_accent = NULL;
   int execute = 0, require_running = 0, direct_windows = -1, windows_menu_seconds = -2;
   int have_hidden = 0; uint32_t opt_hidden_mask = 0;
+  int opt_usb_charger = -1;
   struct entry_spec cli_specs[PIANO_MAX_ENTRIES - 1];
   uint32_t cli_spec_count = 0;
 
@@ -1225,6 +1254,22 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[i], "--device") && i + 1 < argc) device = argv[++i];
     else if (!strcmp(argv[i], "--payload-dir") && i + 1 < argc) payload_dir = argv[++i];
     else if (!strcmp(argv[i], "--entries-file") && i + 1 < argc) entries_file = argv[++i];
+    else if (!strcmp(argv[i], "--entries-from-boot") && i + 1 < argc) entries_from_boot = argv[++i];
+    else if (!strcmp(argv[i], "--append-entry") && i + 1 < argc) {
+      parse_entry_spec_str(argv[++i], &append_spec);
+      have_append_entry = 1;
+    } else if (!strcmp(argv[i], "--replace-entry-id") && i + 1 < argc) {
+      const char *v = argv[++i];
+      require(v[0] >= '1' && v[0] <= '5' && !v[1], "--replace-entry-id expects 1..5");
+      replace_entry_id = (uint32_t)(v[0] - '0');
+    } else if (!strcmp(argv[i], "--replace-entry") && i + 1 < argc) {
+      parse_entry_spec_str(argv[++i], &replace_spec);
+      have_replace_entry = 1;
+    } else if (!strcmp(argv[i], "--remove-entry-id") && i + 1 < argc) {
+      const char *v = argv[++i];
+      require(v[0] >= '1' && v[0] <= '5' && !v[1], "--remove-entry-id expects 1..5");
+      remove_entry_id = (uint32_t)(v[0] - '0');
+    }
     else if (!strcmp(argv[i], "--entry-id") && i + 1 < argc) {
       const char *v = argv[++i];
       require(v[0] >= '1' && v[0] <= '5' && !v[1], "--entry-id expects 1..5");
@@ -1244,6 +1289,11 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--hidden-mask") && i + 1 < argc) {
       opt_hidden_mask = (uint32_t)strtoul(argv[++i], NULL, 0);
       have_hidden = 1;
+    }
+    else if (!strcmp(argv[i], "--usb-charger") && i + 1 < argc) {
+      const char *value = argv[++i];
+      require(!strcmp(value, "0") || !strcmp(value, "1"), "--usb-charger expects 0 or 1");
+      opt_usb_charger = value[0] - '0';
     }
     else if (!strcmp(argv[i], "--expect-kernel-banner") && i + 1 < argc) expect_banner = argv[++i];
     else if (!strcmp(argv[i], "--direct-windows") && i + 1 < argc) {
@@ -1434,8 +1484,8 @@ int main(int argc, char **argv) {
       piano_sha256(stock.data, stock.size, stock_sha);
       free(stock.data);
 
-      uint32_t req_t = 0, hidden_mask = 0;
-      if (mi.has_req) PianoBootRequestReadForCount(mi.req_pages, mi.bundle_sha, mi.meta.EntryCount, &req_t, &hidden_mask);
+      uint32_t req_t = 0, hidden_mask = 0, req_flags = 0;
+      if (mi.has_req) PianoBootRequestReadFull(mi.req_pages, mi.bundle_sha, mi.meta.EntryCount, &req_t, &hidden_mask, &req_flags);
       hidden_mask &= ((1u << mi.meta.EntryCount) - 1u) & ~1u;
 
       int same_sel = 0, same_pogo = 0, same_entries = 0;
@@ -1468,28 +1518,31 @@ int main(int argc, char **argv) {
         free_bundle_v2(&pb);
       }
 
-      char gen_hex[33], stock_hex[65], tname[20];
+      char gen_hex[33], stock_hex[65], sel_hex[65], tname[20];
       hex_encode(mi.bundle_sha, 16, gen_hex);
       hex_encode(stock_sha, 32, stock_hex);
+      hex_encode(mi.sel_sha, 32, sel_hex);
       target_to_lower_name_v2(req_t, &mi.meta, tname);
       json_escape(boot_rel, boot_rel_esc, sizeof(boot_rel_esc));
       json_escape(run_rel, run_rel_esc, sizeof(run_rel_esc));
       uint64_t free_bytes = (mi.boot_used_bytes < BOOT_BYTES) ? (BOOT_BYTES - mi.boot_used_bytes) : 0u;
 
       printf("{\"wrapped\":true,\"format\":\"PIANO-MULTIv2\",\"foreign_wrapper\":false,"
-             "\"entry_count\":%u,\"max_entries\":%u,\"hidden_mask\":%u,"
+             "\"entry_count\":%u,\"max_entries\":%u,\"hidden_mask\":%u,\"usb_charger_mode\":%s,"
              "\"same_core\":%s,\"same_selector\":%s,\"same_pogo\":%s,\"same_entries\":%s,"
              "\"kernel_matches_running\":%s,\"needs_ota_update\":false,"
              "\"boot_kernel_release\":\"%s\",\"running_kernel_release\":\"%s\","
              "\"target\":%u,\"target_name\":\"%s\",\"generation\":\"%s\","
+             "\"selector_sha256\":\"%s\","
              "\"container_bytes\":%" PRIu64 ",\"boot_used_bytes\":%" PRIu64
              ",\"boot_free_bytes\":%" PRIu64 ",\"boot_max_bytes\":%u,"
              "\"stock_sha256\":\"%s\",\"lossless_restore_ok\":true,\"entries\":",
              mi.meta.EntryCount, PIANO_MAX_ENTRIES, hidden_mask,
+             (req_flags & PIANO_BOOT_REQ_FLAG_USB_CHARGER) ? "true" : "false",
              same_sel && same_pogo && same_entries ? "true" : "false",
              same_sel ? "true" : "false", same_pogo ? "true" : "false", same_entries ? "true" : "false",
              kmatch ? "true" : "false",
-             boot_rel_esc, run_rel_esc, req_t, tname, gen_hex,
+             boot_rel_esc, run_rel_esc, req_t, tname, gen_hex, sel_hex,
              mi.meta.ContainerBytes, mi.boot_used_bytes, free_bytes, BOOT_BYTES, stock_hex);
       print_entries_json(&mi.meta, hidden_mask, mi.entry_sha);
       printf("}\n");
@@ -1551,6 +1604,18 @@ int main(int argc, char **argv) {
     if (edit_windows) require(entry_id && windows_menu_seconds != -2, "specify --entry-id and direct boot settings");
     else require(payload_dir != NULL, "--payload-dir is required for install");
     require(execute || output != NULL, "pass --execute or --output FILE");
+    int boot_mut_count = have_append_entry + (replace_entry_id || have_replace_entry ? 1 : 0) + (remove_entry_id ? 1 : 0);
+    if (boot_mut_count > 0) {
+      require(entries_from_boot != NULL && !edit_windows,
+              "--append-entry/--replace-entry-id/--remove-entry-id require --entries-from-boot");
+      require(boot_mut_count == 1, "specify at most one boot entry mutation per install");
+      require(!replace_entry_id == !have_replace_entry,
+              "--replace-entry-id and --replace-entry must be used together");
+    }
+    if (entries_from_boot) {
+      require(!edit_windows && !entries_file && cli_spec_count == 0,
+              "--entries-from-boot cannot be combined with --entries-file or --entry");
+    }
 
     op_progress(44, "读取 96 MiB BOOT 分区 (%s)...", device);
     struct blob cur = read_file_exact(device, BOOT_BYTES);
@@ -1563,6 +1628,8 @@ int main(int argc, char **argv) {
     uint64_t sel_off = 0; const PIANO_MULTI_META *m2 = NULL;
     const char *migrated_from = "stock";
     struct payload_bundle_v2 pb = {0};
+    struct payload_bundle_v2 boot_entries_src = {0};
+    int have_boot_entries_src = 0;
     char previous_entry_sha[65] = {0};
     struct blob auto_sunuefi = {0, 0};
     int auto_imported = 0;
@@ -1597,6 +1664,9 @@ int main(int argc, char **argv) {
         require(!parse_uefi_pkg(le->data.data, le->data.size, &le->hdr, err, sizeof(err)),
                 "invalid modified AuxiliaryOS entry");
         compute_bundle_sha_v2(&pb);
+      } else if (entries_from_boot && !strcmp(entries_from_boot, device)) {
+        boot_entries_src = bundle_from_boot(cur.data, &mi);
+        have_boot_entries_src = 1;
       }
       migrated_from = "PIANO-MULTIv2";
       free(cur.data);
@@ -1628,7 +1698,54 @@ int main(int argc, char **argv) {
     op_progress(56, "内核版本校验通过: %s", boot_rel[0] ? boot_rel : "ok");
 
     op_progress(62, "加载 selector.bin 与全部 PIANO-UEFIv1 条目载荷...");
-    if (!edit_windows) pb = load_payloads_v2(payload_dir, active_specs, active_spec_count, use_explicit_specs);
+    if (!edit_windows) {
+      if (entries_from_boot) {
+        if (!have_boot_entries_src) {
+          struct blob src_img = read_file_exact(entries_from_boot, BOOT_BYTES);
+          require(src_img.size == BOOT_BYTES, "--entries-from-boot image must be 96 MiB");
+          struct multiv2_inspect src_mi;
+          struct blob src_stock = restore_multiv2_boot(src_img.data, &src_mi);
+          free(src_stock.data);
+          boot_entries_src = bundle_from_boot(src_img.data, &src_mi);
+          free(src_img.data);
+          have_boot_entries_src = 1;
+        }
+        pb = load_payloads_v2(payload_dir, NULL, 0, 1);
+        pb.sec_count = boot_entries_src.sec_count;
+        for (uint32_t i = 0; i < boot_entries_src.sec_count; ++i) {
+          pb.sec[i] = boot_entries_src.sec[i];
+          boot_entries_src.sec[i].data.data = NULL;
+          boot_entries_src.sec[i].data.size = 0;
+        }
+        boot_entries_src.sec_count = 0;
+        free_bundle_v2(&boot_entries_src);
+        if (have_append_entry) {
+          require(pb.sec_count < PIANO_MAX_ENTRIES - 1,
+                  "already at maximum 5 secondary entries; remove one entry first");
+          load_single_entry_spec(payload_dir, &append_spec, &pb.sec[pb.sec_count],
+                                 pb.sec, pb.sec_count, -1);
+          pb.sec_count++;
+        } else if (replace_entry_id) {
+          require(replace_entry_id <= pb.sec_count, "invalid --replace-entry-id");
+          uint32_t idx = replace_entry_id - 1u;
+          struct loaded_entry repl;
+          load_single_entry_spec(payload_dir, &replace_spec, &repl,
+                                 pb.sec, pb.sec_count, (int)idx);
+          free(pb.sec[idx].data.data);
+          pb.sec[idx] = repl;
+        } else if (remove_entry_id) {
+          require(remove_entry_id <= pb.sec_count, "invalid --remove-entry-id");
+          uint32_t idx = remove_entry_id - 1u;
+          free(pb.sec[idx].data.data);
+          for (uint32_t i = idx; i + 1u < pb.sec_count; ++i) pb.sec[i] = pb.sec[i + 1u];
+          pb.sec_count--;
+          memset(&pb.sec[pb.sec_count], 0, sizeof(pb.sec[pb.sec_count]));
+        }
+        compute_bundle_sha_v2(&pb);
+      } else {
+        pb = load_payloads_v2(payload_dir, active_specs, active_spec_count, use_explicit_specs);
+      }
+    }
     if (!edit_windows && auto_sunuefi.data) {
       struct uefi_pkg_header ah;
       char aerr[128] = {0};
@@ -1684,7 +1801,7 @@ int main(int argc, char **argv) {
     uint8_t stock_sha[32], packed_sha[32];
     struct multiv2_inspect out_mi;
     struct blob packed = build_multiv2_boot(stock.data, &pb, have_target, target,
-                                            have_hidden, opt_hidden_mask,
+                                            have_hidden, opt_hidden_mask, opt_usb_charger,
                                             saved_req, has_saved_req, &previous, prev_payload_sha,
                                             &used_bytes, stock_sha, &out_mi);
     if (edit_windows && entry_output) {
@@ -1699,27 +1816,30 @@ int main(int argc, char **argv) {
     piano_sha256(packed.data, packed.size, packed_sha);
     op_progress(98, "96 MiB 读回校验一致，操作成功！");
 
-    char stock_hex[65], packed_hex[65], gen_hex[33], boot_rel_esc[256], tname[20];
+    char stock_hex[65], packed_hex[65], sel_hex[65], gen_hex[33], boot_rel_esc[256], tname[20];
     hex_encode(stock_sha, 32, stock_hex);
     hex_encode(packed_sha, 32, packed_hex);
+    hex_encode(pb.sel_sha, 32, sel_hex);
     hex_encode(pb.bundle_sha, 16, gen_hex);
     json_escape(boot_rel, boot_rel_esc, sizeof(boot_rel_esc));
 
-    uint32_t final_t = 0, final_h = 0;
-    PianoBootRequestReadForCount(out_mi.req_pages, pb.bundle_sha, out_mi.meta.EntryCount, &final_t, &final_h);
+    uint32_t final_t = 0, final_h = 0, final_f = 0;
+    PianoBootRequestReadFull(out_mi.req_pages, pb.bundle_sha, out_mi.meta.EntryCount, &final_t, &final_h, &final_f);
     target_to_lower_name_v2(final_t, &out_mi.meta, tname);
     uint64_t free_bytes = (used_bytes < BOOT_BYTES) ? (BOOT_BYTES - used_bytes) : 0u;
 
     printf("{\"operation\":\"%s\",\"wrapped\":true,\"format\":\"PIANO-MULTIv2\","
-           "\"migrated_from\":\"%s\",\"entry_count\":%u,\"hidden_mask\":%u,"
+           "\"migrated_from\":\"%s\",\"entry_count\":%u,\"hidden_mask\":%u,\"usb_charger_mode\":%s,"
            "\"kernel_matches_running\":%s,\"boot_kernel_release\":\"%s\","
            "\"target\":%u,\"target_name\":\"%s\",\"generation\":\"%s\","
+           "\"selector_sha256\":\"%s\","
            "\"container_bytes\":%" PRIu64 ",\"boot_used_bytes\":%" PRIu64
            ",\"boot_free_bytes\":%" PRIu64 ",\"boot_max_bytes\":%u,"
            "\"stock_sha256\":\"%s\",\"packed_sha256\":\"%s\",\"lossless_roundtrip_verified\":true,\"previous_entry_sha256\":\"%s\",\"entries\":",
            action, migrated_from, out_mi.meta.EntryCount, final_h,
+           (final_f & PIANO_BOOT_REQ_FLAG_USB_CHARGER) ? "true" : "false",
            kmatch ? "true" : "false", boot_rel_esc,
-           final_t, tname, gen_hex,
+           final_t, tname, gen_hex, sel_hex,
            out_mi.meta.ContainerBytes, used_bytes, free_bytes, BOOT_BYTES, stock_hex, packed_hex, previous_entry_sha);
     print_entries_json(&out_mi.meta, final_h, out_mi.entry_sha);
     if (auto_imported) {
