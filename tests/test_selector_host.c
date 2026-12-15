@@ -345,6 +345,49 @@ int main(void) {
     assert(PianoBootSelectInjectChargerInPlace(fdt_bc, sizeof(fdt_bc),
                                                initrd, initrd_phys, (size_t)initrd_sz0 + 8U) == 0);
   }
+  /* Test all 4 unaligned ramdisk-end offsets (mod 4 = 0, 1, 2, 3), matching Qualcomm ABL's
+   * trailer-end 4-byte alignment (e.g. piano vendor_boot where OldSize % 4 == 2). */
+  for (unsigned rem = 0; rem < 4U; ++rem) {
+    uint8_t initrd[512];
+    memset(initrd, 0, sizeof(initrd));
+    uint32_t rd_len = 16U + rem;
+    for (uint32_t i = 0; i < rd_len; ++i) initrd[i] = (uint8_t)(0x41U + (i & 15U));
+    const char *bc0 = "androidboot.hardware = \"qcom\"\nandroidboot.slot_suffix = \"_b\"\n";
+    uint32_t bc0_len = (uint32_t)strlen(bc0);
+    uint64_t initrd_phys = 0xB592B000ULL;
+    uint64_t data_phys = initrd_phys + rd_len;
+    uint64_t tr_phys0 = (data_phys + bc0_len + 3ULL) & ~3ULL;
+    uint32_t old_sz = (uint32_t)(tr_phys0 - data_phys);
+    memcpy(initrd + rd_len, bc0, bc0_len);
+    uint32_t csum0 = 0;
+    for (uint32_t i = 0; i < old_sz; ++i) csum0 += initrd[rd_len + i];
+    put_le32(initrd + rd_len + old_sz, old_sz);
+    put_le32(initrd + rd_len + old_sz + 4, csum0);
+    memcpy(initrd + rd_len + old_sz + 8, "#BOOTCONFIG\n", 12);
+    uint64_t initrd_sz0 = (uint64_t)rd_len + old_sz + 20ULL;
+    assert(((initrd_phys + initrd_sz0) & 3ULL) == 0ULL);
+
+    uint8_t fdt_bc[1024];
+    build_min_fdt_initrd(fdt_bc, sizeof(fdt_bc),
+                         "bootinfo.pureason=0x80010 bootmonitor.bootmode=normal",
+                         initrd_phys, initrd_phys + initrd_sz0);
+    assert(PianoBootSelectInjectChargerInPlace(fdt_bc, sizeof(fdt_bc),
+                                               initrd, initrd_phys, sizeof(initrd)) == 1);
+    const char *needle = "androidboot.mode = \"charger\"\n";
+    assert(strstr((const char *)(initrd + rd_len), needle) != NULL);
+    uint32_t new_text = bc0_len + (uint32_t)strlen(needle);
+    uint64_t tr_phys1 = (data_phys + new_text + 3ULL) & ~3ULL;
+    uint32_t new_sz = (uint32_t)(tr_phys1 - data_phys);
+    assert(((tr_phys1 + 20ULL) & 3ULL) == 0ULL);
+    assert(rd_le32(initrd + rd_len + new_sz) == new_sz);
+    uint32_t csum1 = 0;
+    for (uint32_t i = 0; i < new_sz; ++i) csum1 += initrd[rd_len + i];
+    assert(rd_le32(initrd + rd_len + new_sz + 4) == csum1);
+    assert(memcmp(initrd + rd_len + new_sz + 8, "#BOOTCONFIG\n", 12) == 0);
+    /* Second call remains idempotent */
+    assert(PianoBootSelectInjectChargerInPlace(fdt_bc, sizeof(fdt_bc),
+                                               initrd, initrd_phys, sizeof(initrd)) == 1);
+  }
   PIANO_MULTI_META m6 = make_meta(6);
   assert(PianoBootSelectLayoutValid(&m6, 0xA8000000ULL, 0x1A000, 0xB7000000ULL, 0x1000, 0, 0));
 

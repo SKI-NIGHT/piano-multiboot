@@ -57,11 +57,11 @@ Download assets from [Releases](https://github.com/SKI-NIGHT/piano-multiboot/rel
 
 | Asset | Contents |
 | --- | --- |
-| **`Piano-MultiBoot-Lite-v2.1.0.zip`** | Android module (source-built Selector, static ARM64 CLI, WN8030 keyboard firmware; no third-party OS payloads). |
-| **`piano-multiboot-offline-pc-v2.1.0.zip`** | Cross-platform PC pure-Python offline bundle (`piano_multiboot_offline.py` + `payload/`). |
+| **`Piano-MultiBoot-Lite-v2.1.1.zip`** | Android module (source-built Selector, static ARM64 CLI, WN8030 keyboard firmware; no third-party OS payloads). |
+| **`piano-multiboot-offline-pc-v2.1.1.zip`** | Cross-platform PC pure-Python offline bundle (`piano_multiboot_offline.py` + `payload/`). |
 | `SHA256SUMS.txt` / `update.json` | Checksums and manager auto-update metadata. |
 
-1. Flash `Piano-MultiBoot-Lite-v2.1.0.zip` in KernelSU / SukiSU / Magisk:
+1. Flash `Piano-MultiBoot-Lite-v2.1.1.zip` in KernelSU / SukiSU / Magisk:
    - **Fresh installs, SunUEFI migrations, and external/PC-flashed BOOTs**: flashing **never modifies `boot`**;
    - **Existing module-managed MultiBoot v2 upgrades**: after ownership (`generation`, `stock_sha256`, `selector_sha256`), running-kernel, bootloader-unlock, and non-OTA checks pass, the installer automatically refreshes the active slot's boot components while preserving all entries and settings — a **single reboot** activates both the new module and the new `selector.bin` (any skipped check safely falls back to manual sync in WebUI).
 2. Reboot Android once and open the **WebUI**:
@@ -71,7 +71,7 @@ Download assets from [Releases](https://github.com/SKI-NIGHT/piano-multiboot/rel
    - **Restore stock**: tap **Restore Stock BOOT** on the Entries page or uninstall the module.
 
 > [!NOTE]
-> Early transition formats (`PIANO-MULTIv1` / `PIANO-DUALv1`) are no longer supported — flash the matching stock `boot` first before installing `v2.1.0`.
+> Early transition formats (`PIANO-MULTIv1` / `PIANO-DUALv1`) are no longer supported — flash the matching stock `boot` first before installing `v2.1.1`.
 
 ### Option B: PC Pure-Python Offline Tool (Zero Device I/O)
 

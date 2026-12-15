@@ -323,7 +323,7 @@ import hashlib, json, sys, zipfile
 from pathlib import Path
 dist, pogo, root = Path(sys.argv[1]), Path(sys.argv[2]).read_bytes(), Path(sys.argv[3])
 ver = next(l.split("=", 1)[1].strip() for l in (root / "module/module.prop").read_text().splitlines() if l.startswith("version="))
-assert ver == "2.1.0", ver
+assert ver == "2.1.1", ver
 lite = dist / f"Piano-MultiBoot-Lite-v{ver}.zip"
 pc = dist / f"piano-multiboot-offline-pc-v{ver}.zip"
 assert not list(dist.glob("piano-multiboot-cli-arm64-*")), "CLI tarball should not be packaged"
@@ -349,7 +349,7 @@ with zipfile.ZipFile(lite) as z:
         if n.endswith((".sh", ".prop", ".html", ".css", ".js", ".json", ".md")):
             assert b"\r\n" not in data, n
     assert b"getevent" not in files["customize.sh"] + files["common.sh"]
-    assert b"version=2.1.0" in files["module.prop"]
+    assert b"version=2.1.1" in files["module.prop"]
     assert b"updateJson=https://github.com/SKI-NIGHT/piano-multiboot/releases/latest/download/update.json" in files["module.prop"]
     check(files, "payload/")
 with zipfile.ZipFile(pc) as z:

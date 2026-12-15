@@ -59,12 +59,12 @@ flowchart LR
 
 | 文件 | 说明 |
 | --- | --- |
-| **`Piano-MultiBoot-Lite-v2.1.0.zip`** | Android 模块（内置 Selector、静态 ARM64 工具与 WN8030 键盘固件，不含第三方系统镜像）。 |
-| **`piano-multiboot-offline-pc-v2.1.0.zip`** | 跨平台 PC 纯 Python 离线工具包（含 `piano_multiboot_offline.py` 与 `payload/`）。 |
+| **`Piano-MultiBoot-Lite-v2.1.1.zip`** | Android 模块（内置 Selector、静态 ARM64 工具与 WN8030 键盘固件，不含第三方系统镜像）。 |
+| **`piano-multiboot-offline-pc-v2.1.1.zip`** | 跨平台 PC 纯 Python 离线工具包（含 `piano_multiboot_offline.py` 与 `payload/`）。 |
 | `SHA256SUMS.txt` / `update.json` | 校验和与管理器自动更新元数据。 |
 
 **安装与升级步骤：**
-1. 在 KernelSU / SukiSU / Magisk 中刷入 `Piano-MultiBoot-Lite-v2.1.0.zip`：
+1. 在 KernelSU / SukiSU / Magisk 中刷入 `Piano-MultiBoot-Lite-v2.1.1.zip`：
    - **首次安装 / SunUEFI 旧版迁移 / PC 外部刷入的自定义 BOOT**：刷入阶段**绝不修改 `boot`**；
    - **本模块管理的 MultiBoot v2 老用户升级**：通过归属与内核校验后，刷入阶段自动无损同步当前槽位引导组件并保留全部条目与设置，**重启 1 次**即可让新版模块与新版 `selector.bin` 同步生效（若校验跳过或异常则自动降级为重启后在 WebUI 手动同步）。
 2. 重启一次 Android 激活模块，打开 **WebUI**：
@@ -74,11 +74,11 @@ flowchart LR
    - **恢复原厂**：点击「条目管理」底部的 **「还原原厂 BOOT」** 或直接卸载模块即可逐字节还原。
 
 > [!NOTE]
-> 如当前设备为早期过渡格式（`PIANO-MULTIv1` / `PIANO-DUALv1` 等），请先刷回同版本原厂 `boot` 再安装 `v2.1.0`。
+> 如当前设备为早期过渡格式（`PIANO-MULTIv1` / `PIANO-DUALv1` 等），请先刷回同版本原厂 `boot` 再安装 `v2.1.1`。
 
 ### 方式二：PC 端纯 Python 离线工具（零设备读写）
 
-任意装有 Python 3.8+ 的电脑均可离线处理 96 MiB `boot.img`（解压 `piano-multiboot-offline-pc-v2.1.0.zip` 后去掉示例中的 `tools/` 前缀即可）：
+任意装有 Python 3.8+ 的电脑均可离线处理 96 MiB `boot.img`（解压 `piano-multiboot-offline-pc-v2.1.1.zip` 后去掉示例中的 `tools/` 前缀即可）：
 
 ```bash
 # 查看 96 MiB boot.img 状态（原厂 / MultiBoot v2 / SunUEFI 合体）

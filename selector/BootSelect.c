@@ -255,7 +255,10 @@ static int InjectChargerIntoBootconfig(void *Fdt, const FDT_RESULT *R,
   }
   uint32_t OldSize = Le32(End - 20);
   uint32_t OldCsum = Le32(End - 16);
-  if (!OldSize || OldSize > 32768U || (OldSize & 3U) != 0U || (uint64_t)OldSize + 20ULL > R->InitrdBytes)
+  /* Qualcomm ABL aligns the trailer *end* address to 4 bytes (x20 = ALIGN4(x19 + len))
+   * rather than bootconfig start, so OldSize = x20 - x19 need not be a multiple of 4
+   * when the preceding ramdisk length is not 4-byte aligned (e.g. piano vendor_boot). */
+  if (!OldSize || OldSize > 32768U || (uint64_t)OldSize + 20ULL > R->InitrdBytes)
     return 0;
 
   uint8_t *Data = End - 20 - OldSize;
@@ -270,7 +273,12 @@ static int InjectChargerIntoBootconfig(void *Fdt, const FDT_RESULT *R,
   while (TextLen > 0U && Data[TextLen - 1U] == 0U) --TextLen;
   uint32_t NeedNl = (TextLen > 0U && Data[TextLen - 1U] != '\n') ? 1U : 0U;
   uint32_t NewTextLen = TextLen + NeedNl + LineLen;
-  uint32_t NewSize = (NewTextLen + 3U) & ~3U;
+  uint64_t DataOff = R->InitrdBytes - 20ULL - (uint64_t)OldSize;
+  if (InitrdPhys > UINT64_MAX - DataOff) return 0;
+  uint64_t DataPhys = InitrdPhys + DataOff;
+  if (DataPhys > UINT64_MAX - (uint64_t)NewTextLen - 3ULL) return 0;
+  uint64_t AlignedTrailerPhys = (DataPhys + (uint64_t)NewTextLen + 3ULL) & ~3ULL;
+  uint32_t NewSize = (uint32_t)(AlignedTrailerPhys - DataPhys);
   if (NewSize > 32768U) return 0;
 
   uint64_t NewInitrdBytes = (R->InitrdBytes - (uint64_t)OldSize) + (uint64_t)NewSize;
