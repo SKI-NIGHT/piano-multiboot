@@ -8,18 +8,18 @@ piano_current_identity() {
   [ -n "$device" ] || device=$(getprop ro.product.vendor.device)
   case "$device" in
     piano) ;;
-    *) piano_fail "仅支持 Xiaomi Pad 8 Pro (piano)，当前设备: ${device:-unknown}"; return 1 ;;
+    *) piano_fail "本模組僅支援 Xiaomi Pad 8 Pro（piano），目前裝置為 ${device:-unknown}。"; return 1 ;;
   esac
   slot=$(getprop ro.boot.slot_suffix)
   case "$slot" in
     _a|_b) ;;
-    *) piano_fail "无法识别当前 A/B 槽位: ${slot:-empty}"; return 1 ;;
+    *) piano_fail "無法辨識目前的 A/B 槽位（${slot:-empty}）。"; return 1 ;;
   esac
   bootdev="${PIANO_BOOT_DIR:-/dev/block/by-name}/boot$slot"
   if [ -n "${PIANO_BOOT_DIR:-}" ]; then
-    [ -f "$bootdev" ] || [ -b "$bootdev" ] || { piano_fail "找不到镜像: $bootdev"; return 1; }
+    [ -f "$bootdev" ] || [ -b "$bootdev" ] || { piano_fail "找不到映像檔「$bootdev」。"; return 1; }
   else
-    [ -b "$bootdev" ] || { piano_fail "找不到块设备: $bootdev"; return 1; }
+    [ -b "$bootdev" ] || { piano_fail "找不到區塊裝置「$bootdev」。"; return 1; }
   fi
   return 0
 }
@@ -47,7 +47,7 @@ piano_is_unlocked() {
 
 piano_check_unlocked() {
   if ! piano_is_unlocked; then
-    piano_fail "无法确认 Bootloader 已解锁（/proc/bootconfig 与属性均显示已锁），拒绝写入 BOOT。"
+    piano_fail "無法確認 Bootloader 已解鎖（/proc/bootconfig 和系統屬性均顯示已鎖定），已取消寫入 BOOT。"
     return 1
   fi
   return 0

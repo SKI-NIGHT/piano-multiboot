@@ -146,7 +146,7 @@ void PianoEarlyDrawSplash(const void *Fdt);
 void PianoEarlyShowError(const char *Message);
 void PianoEarlyStatus(const char *Message, unsigned Percent);
 unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
-  uint32_t HiddenMask, unsigned DefaultEntryIdx,
+  uint32_t HiddenMask, unsigned DefaultEntryIdx, uint32_t RequestFlags,
   uint64_t SelectorStart, uint64_t SelectorBytes,
   const uint8_t *PogoFwLz4, size_t PogoFwLz4Bytes);
 void PianoBootSelectCleanPoC(void *Start, uint64_t Bytes);

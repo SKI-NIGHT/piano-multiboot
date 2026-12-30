@@ -188,7 +188,7 @@ static void write_target_verified(const char *path, const unsigned char *data, s
     struct stat opened;
     int ok = (!fstat(wfd, &opened) && info.st_dev == opened.st_dev && info.st_rdev == opened.st_rdev &&
               !transfer_all(wfd, (unsigned char *)data, size, 0, 1) && !fsync(wfd));
-    if (ok) op_progress(92, "写入完成，正在执行 %zu MiB 逐字节读回校验...", size / (1024u * 1024u));
+    if (ok) op_progress(92, "寫入完成，正在讀回 %zu MiB 並逐位元組比對…", size / (1024u * 1024u));
     unsigned char *verify = ok ? malloc(size) : NULL;
     if (ok && verify) {
       ok = (!transfer_all(wfd, verify, size, 0, 0) && !memcmp(verify, data, size));
@@ -949,7 +949,7 @@ static int resolve_target_for_bundle(const char *arg, const struct payload_bundl
 static struct blob build_multiv2_boot(const unsigned char *stock, const struct payload_bundle_v2 *pb,
                                       int have_target, uint32_t target,
                                       int have_hidden, uint32_t hidden_mask,
-                                      int opt_usb_charger,
+                                      int opt_usb_charger, unsigned opt_timeout, int opt_dark_theme,
                                       const unsigned char *saved_req, int have_saved_req,
                                       const PIANO_MULTI_META *previous,
                                       const uint8_t (*prev_payload_sha)[32],
@@ -1071,6 +1071,8 @@ static struct blob build_multiv2_boot(const unsigned char *stock, const struct p
   if (have_hidden) init_h = hidden_mask & valid_hmask;
   if (opt_usb_charger == 1) init_f |= PIANO_BOOT_REQ_FLAG_USB_CHARGER;
   else if (opt_usb_charger == 0) init_f &= ~PIANO_BOOT_REQ_FLAG_USB_CHARGER;
+  if (opt_timeout) init_f = PianoBootWithTimeout(init_f, opt_timeout);
+  init_f = PianoBootWithTheme(init_f, opt_dark_theme);
   init_f &= PIANO_BOOT_REQ_FLAG_MASK;
 
   unsigned char rp[PAGE];
@@ -1172,12 +1174,12 @@ static struct blob build_multiv2_boot(const unsigned char *stock, const struct p
   if (s.avb.present) add_unsigned_avb(out.data, raw_end, stock, &s.avb);
 
   /* Mandatory in-memory lossless roundtrip verification before any write! */
-  op_progress(76, "执行内存无损还原自检 (RSTRv1 v3 roundtrip)...");
+  op_progress(76, "正在記憶體中測試無損還原（RSTRv1 v3）…");
   struct blob rt = restore_multiv2_boot(out.data, mi_out);
   require(rt.size == BOOT_BYTES && !memcmp(rt.data, stock, BOOT_BYTES),
           "in-memory lossless roundtrip self-check FAILED");
   free(rt.data);
-  op_progress(82, "无损自检通过，容器总大小 %.1f MiB", (double)total_used / (1024.0 * 1024.0));
+  op_progress(82, "無損還原測試通過，容器總大小為 %.1f MiB", (double)total_used / (1024.0 * 1024.0));
   return out;
 }
 
@@ -1231,6 +1233,8 @@ int main(int argc, char **argv) {
          "  --target menu|entry:0..5|<name>   set initial boot target\n"
          "  --hidden-mask MASK      set initial hidden bitmask\n"
          "  --usb-charger 0|1       force off-mode charging on cold USB charger wakeup\n"
+         "  --timeout N             set the MultiBoot menu countdown to 1..60 seconds\n"
+         "  --theme refind|dark     choose the MultiBoot menu theme\n"
          "  --output FILE | --execute\n"
          "  --require-running-kernel [--expect-kernel-banner STR]");
     return 0;
@@ -1247,6 +1251,8 @@ int main(int argc, char **argv) {
   int execute = 0, require_running = 0, direct_windows = -1, windows_menu_seconds = -2;
   int have_hidden = 0; uint32_t opt_hidden_mask = 0;
   int opt_usb_charger = -1;
+  unsigned opt_timeout = 0;
+  int opt_dark_theme = -1;
   struct entry_spec cli_specs[PIANO_MAX_ENTRIES - 1];
   uint32_t cli_spec_count = 0;
 
@@ -1289,6 +1295,16 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--hidden-mask") && i + 1 < argc) {
       opt_hidden_mask = (uint32_t)strtoul(argv[++i], NULL, 0);
       have_hidden = 1;
+    }
+    else if (!strcmp(argv[i], "--theme") && i + 1 < argc) {
+      const char *value = argv[++i];
+      require(!strcmp(action, "install") && (!strcmp(value, "refind") || !strcmp(value, "dark")),
+              "install --theme expects refind or dark");
+      opt_dark_theme = !strcmp(value, "dark");
+    }
+    else if (!strcmp(argv[i], "--timeout") && i + 1 < argc) {
+      opt_timeout = PianoBootParseTimeout(argv[++i]);
+      require(!strcmp(action, "install") && opt_timeout, "install --timeout expects 1..60 seconds");
     }
     else if (!strcmp(argv[i], "--usb-charger") && i + 1 < argc) {
       const char *value = argv[++i];
@@ -1349,24 +1365,24 @@ int main(int argc, char **argv) {
       struct payload_bundle_v2 assets = load_payloads_v2(payload_dir, NULL, 0, 1);
       free_bundle_v2(&assets);
     }
-    op_progress(12, "读取源文件并识别 UEFI / 镜像格式...");
+    op_progress(12, "正在讀取來源檔案並辨識 UEFI 或映像檔格式…");
     struct blob raw = read_file_exact(in_file, 128u * 1024u * 1024u);
 
     uint8_t *out_buf = NULL; size_t out_len = 0;
     struct uefi_inspect_result info;
     uint32_t acc = parse_accent_hex(opt_accent);
-    op_progress(24, "转换为统一 PIANO-UEFIv1 容器并计算 SHA-256...");
+    op_progress(24, "正在轉換成 PIANO-UEFIv1 容器並計算 SHA-256…");
     int rc = build_uefi_from_file(raw.data, raw.size,
                                   opt_name, opt_icon, acc, windows_menu_seconds,
                                   &out_buf, &out_len, &info);
     free(raw.data);
     if (rc != 0) {
-      op_progress(-1, "UEFI 转换失败: %s", info.error[0] ? info.error : "conversion failed");
+      op_progress(-1, "UEFI 轉換失敗（%s）", info.error[0] ? info.error : "conversion failed");
       fprintf(stderr, "piano-multiboot-repack: UEFI import rejected: %s\n",
               info.error[0] ? info.error : "conversion failed");
       return 1;
     }
-    op_progress(38, "已封装 %s (%s, %.1f MiB)，写入缓存并校验...",
+    op_progress(38, "已封裝 %s（%s，%.1f MiB），正在寫入快取並驗證…",
                 info.suggested_name, info.source_format, (double)out_len / (1024.0 * 1024.0));
     write_target_verified(output, out_buf, out_len);
     uint8_t sha[32];
@@ -1529,6 +1545,7 @@ int main(int argc, char **argv) {
 
       printf("{\"wrapped\":true,\"format\":\"PIANO-MULTIv2\",\"foreign_wrapper\":false,"
              "\"entry_count\":%u,\"max_entries\":%u,\"hidden_mask\":%u,\"usb_charger_mode\":%s,"
+             "\"timeout_seconds\":%u,\"menu_theme\":\"%s\","
              "\"same_core\":%s,\"same_selector\":%s,\"same_pogo\":%s,\"same_entries\":%s,"
              "\"kernel_matches_running\":%s,\"needs_ota_update\":false,"
              "\"boot_kernel_release\":\"%s\",\"running_kernel_release\":\"%s\","
@@ -1539,6 +1556,7 @@ int main(int argc, char **argv) {
              "\"stock_sha256\":\"%s\",\"lossless_restore_ok\":true,\"entries\":",
              mi.meta.EntryCount, PIANO_MAX_ENTRIES, hidden_mask,
              (req_flags & PIANO_BOOT_REQ_FLAG_USB_CHARGER) ? "true" : "false",
+             PianoBootTimeoutSeconds(req_flags), PianoBootMenuTheme(req_flags),
              same_sel && same_pogo && same_entries ? "true" : "false",
              same_sel ? "true" : "false", same_pogo ? "true" : "false", same_entries ? "true" : "false",
              kmatch ? "true" : "false",
@@ -1617,7 +1635,7 @@ int main(int argc, char **argv) {
               "--entries-from-boot cannot be combined with --entries-file or --entry");
     }
 
-    op_progress(44, "读取 96 MiB BOOT 分区 (%s)...", device);
+    op_progress(44, "正在讀取 96 MiB 的 BOOT 分割區（%s）…", device);
     struct blob cur = read_file_exact(device, BOOT_BYTES);
     require(cur.size == BOOT_BYTES, "BOOT image must be 96 MiB");
     struct blob stock;
@@ -1637,7 +1655,7 @@ int main(int argc, char **argv) {
     memset(prev_payload_sha, 0, sizeof(prev_payload_sha));
 
     if (find_multiv2_meta(cur.data, &sel_off, &m2)) {
-      op_progress(50, "检测到 PIANO-MULTIv2，正在无损提取原厂 Android BOOT...");
+      op_progress(50, "偵測到 PIANO-MULTIv2，正在完整擷取原廠 Android BOOT…");
       struct multiv2_inspect mi;
       stock = restore_multiv2_boot(cur.data, &mi);
       if (mi.has_req) {
@@ -1671,7 +1689,7 @@ int main(int argc, char **argv) {
       migrated_from = "PIANO-MULTIv2";
       free(cur.data);
     } else if (has_legacy_sunuefi(cur.data)) {
-      op_progress(50, "检测到官方 SUNUEFI-SPLITv1，正在无损提取原厂 BOOT 与内置 Linux 条目...");
+      op_progress(50, "偵測到官方 SUNUEFI-SPLITv1，正在完整擷取原廠 BOOT 與內建的 Linux 項目…");
       stock = try_restore_sunuefi_rstr(cur.data);
       require(stock.data != NULL, "SUNUEFI-SPLITv1 lacks valid SUNUEFI-RSTRv1 catalog; flash the matching stock boot first");
       struct uefi_inspect_result sr;
@@ -1683,7 +1701,7 @@ int main(int argc, char **argv) {
       migrated_from = "SUNUEFI-SPLITv1";
     } else {
       require(!has_foreign_wrapper(cur.data), "unsupported legacy multiboot wrapper; flash the matching stock BOOT first");
-      op_progress(50, "检测到原厂未修改 Android BOOT");
+      op_progress(50, "偵測到未經修改的原廠 Android BOOT");
       stock = cur;
     }
 
@@ -1695,9 +1713,9 @@ int main(int argc, char **argv) {
     if (require_running) {
       require(kmatch, "BOOT partition kernel does not match currently running Android kernel (/proc/version); reboot into the updated Android first");
     }
-    op_progress(56, "内核版本校验通过: %s", boot_rel[0] ? boot_rel : "ok");
+    op_progress(56, "核心版本驗證通過（%s）", boot_rel[0] ? boot_rel : "ok");
 
-    op_progress(62, "加载 selector.bin 与全部 PIANO-UEFIv1 条目载荷...");
+    op_progress(62, "正在載入 selector.bin 與所有 PIANO-UEFIv1 項目資料…");
     if (!edit_windows) {
       if (entries_from_boot) {
         if (!have_boot_entries_src) {
@@ -1796,12 +1814,12 @@ int main(int argc, char **argv) {
       have_target = 1;
     }
 
-    op_progress(70, "打包 PIANO-MULTIv2 (%u 个条目) + RSTRv1 v3 + AVB...", 1u + pb.sec_count);
+    op_progress(70, "正在封裝 PIANO-MULTIv2（%u 個項目）+ RSTRv1 v3 + AVB…", 1u + pb.sec_count);
     uint64_t used_bytes = 0;
     uint8_t stock_sha[32], packed_sha[32];
     struct multiv2_inspect out_mi;
     struct blob packed = build_multiv2_boot(stock.data, &pb, have_target, target,
-                                            have_hidden, opt_hidden_mask, opt_usb_charger,
+                                            have_hidden, opt_hidden_mask, opt_usb_charger, opt_timeout, opt_dark_theme,
                                             saved_req, has_saved_req, &previous, prev_payload_sha,
                                             &used_bytes, stock_sha, &out_mi);
     if (edit_windows && entry_output) {
@@ -1810,11 +1828,11 @@ int main(int argc, char **argv) {
       write_target_verified(entry_output, entry->data, entry->size);
     }
     const char *dest = output ? output : device;
-    op_progress(86, "正在写入 96 MiB BOOT (%s)...", dest);
+    op_progress(86, "正在寫入 96 MiB 的 BOOT 分割區（%s）…", dest);
     write_target_verified(dest, packed.data, packed.size);
-    op_progress(95, "写入校验通过，正在生成最终镜像摘要...");
+    op_progress(95, "寫入驗證通過，正在產生最終映像檔摘要…");
     piano_sha256(packed.data, packed.size, packed_sha);
-    op_progress(98, "96 MiB 读回校验一致，操作成功！");
+    op_progress(98, "96 MiB 讀回驗證通過，操作成功！");
 
     char stock_hex[65], packed_hex[65], sel_hex[65], gen_hex[33], boot_rel_esc[256], tname[20];
     hex_encode(stock_sha, 32, stock_hex);
@@ -1830,6 +1848,7 @@ int main(int argc, char **argv) {
 
     printf("{\"operation\":\"%s\",\"wrapped\":true,\"format\":\"PIANO-MULTIv2\","
            "\"migrated_from\":\"%s\",\"entry_count\":%u,\"hidden_mask\":%u,\"usb_charger_mode\":%s,"
+           "\"timeout_seconds\":%u,\"menu_theme\":\"%s\","
            "\"kernel_matches_running\":%s,\"boot_kernel_release\":\"%s\","
            "\"target\":%u,\"target_name\":\"%s\",\"generation\":\"%s\","
            "\"selector_sha256\":\"%s\","
@@ -1838,6 +1857,7 @@ int main(int argc, char **argv) {
            "\"stock_sha256\":\"%s\",\"packed_sha256\":\"%s\",\"lossless_roundtrip_verified\":true,\"previous_entry_sha256\":\"%s\",\"entries\":",
            action, migrated_from, out_mi.meta.EntryCount, final_h,
            (final_f & PIANO_BOOT_REQ_FLAG_USB_CHARGER) ? "true" : "false",
+           PianoBootTimeoutSeconds(final_f), PianoBootMenuTheme(final_f),
            kmatch ? "true" : "false", boot_rel_esc,
            final_t, tname, gen_hex, sel_hex,
            out_mi.meta.ContainerBytes, used_bytes, free_bytes, BOOT_BYTES, stock_hex, packed_hex, previous_entry_sha);
@@ -1855,12 +1875,12 @@ int main(int argc, char **argv) {
   /* 5. restore (supports PIANO-MULTIv2 and official SUNUEFI-SPLITv1) */
   if (!strcmp(action, "restore")) {
     require(execute || output != NULL, "pass --execute or --output FILE");
-    op_progress(20, "读取 96 MiB BOOT 分区 (%s)...", device);
+    op_progress(20, "正在讀取 96 MiB 的 BOOT 分割區（%s）…", device);
     struct blob cur = read_file_exact(device, BOOT_BYTES);
     require(cur.size == BOOT_BYTES, "BOOT image must be 96 MiB");
     uint64_t sel_off = 0; const PIANO_MULTI_META *m2 = NULL;
     struct blob stock;
-    op_progress(45, "从 RSTRv1 还原目录无损重构原厂 Android BOOT...");
+    op_progress(45, "正在從 RSTRv1 還原目錄完整重建原廠 Android BOOT…");
     if (find_multiv2_meta(cur.data, &sel_off, &m2)) {
       stock = restore_multiv2_boot(cur.data, NULL);
     } else if (has_legacy_sunuefi(cur.data)) {
@@ -1879,13 +1899,13 @@ int main(int argc, char **argv) {
     if (require_running) {
       require(kmatch, "RSTRv1 stock kernel does not match currently running Android kernel; refusing restore");
     }
-    op_progress(68, "原厂内核校验通过 (%s)，正在写回 96 MiB BOOT...", boot_rel[0] ? boot_rel : "ok");
+    op_progress(68, "原廠核心驗證通過（%s），正在寫回 96 MiB 的 BOOT 分割區…", boot_rel[0] ? boot_rel : "ok");
     const char *dest = output ? output : device;
     write_target_verified(dest, stock.data, stock.size);
-    op_progress(95, "读回校验通过，正在计算原厂镜像摘要...");
+    op_progress(95, "讀回驗證通過，正在計算原廠映像檔摘要…");
     uint8_t stock_sha[32];
     piano_sha256(stock.data, stock.size, stock_sha);
-    op_progress(98, "96 MiB 读回校验一致，已还原原厂 BOOT！");
+    op_progress(98, "96 MiB 讀回驗證通過，已還原原廠 BOOT！");
     char stock_hex[65];
     hex_encode(stock_sha, 32, stock_hex);
     printf("{\"operation\":\"restore\",\"wrapped\":false,\"kernel_matches_running\":%s,"

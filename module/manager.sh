@@ -80,8 +80,8 @@ if [ "${1:-}" = "read-op-log" ] || [ "${1:-}" = "poll-op" ]; then
       '{'*'}') printf ',"result":%s' "$_res_json" ;;
     esac
   elif [ "$_st" = "error" ]; then
-    _err_txt=$(cat "$OP_ERR" 2>/dev/null || echo "operation failed")
-    [ -n "$_err_txt" ] || _err_txt="operation failed"
+    _err_txt=$(cat "$OP_ERR" 2>/dev/null || echo "操作失敗")
+    [ -n "$_err_txt" ] || _err_txt="操作失敗"
     printf ',"error":"%s"' "$(json_escape "$_err_txt")"
   fi
   printf '}\n'
@@ -92,7 +92,7 @@ background_op=false
 if [ "${1:-}" = "start-op" ]; then
   background_op=true
   shift
-  [ "$#" -gt 0 ] || { echo "start-op requires sub-action" >&2; exit 2; }
+  [ "$#" -gt 0 ] || { echo "請指定 start-op 要執行的操作。" >&2; exit 2; }
 fi
 
 op_log_init() {
@@ -184,6 +184,32 @@ json_field_num() {
       esac
       ;;
   esac
+}
+
+valid_timeout_seconds() {
+  case "$1" in
+    [1-9]|[1-5][0-9]|60) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+json_timeout_seconds() {
+  _sec=$(json_field_num "$1" timeout_seconds)
+  valid_timeout_seconds "$_sec" || _sec=5
+  printf '%s' "$_sec"
+}
+
+valid_menu_theme() {
+  case "$1" in
+    refind|dark) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+json_menu_theme() {
+  _theme=$(json_field_str "$1" menu_theme)
+  valid_menu_theme "$_theme" || _theme=refind
+  printf '%s' "$_theme"
 }
 
 json_field_entries_arr() {
@@ -402,7 +428,7 @@ piano_fast_status() {
   unlocked=false
   piano_is_unlocked && unlocked=true
 
-  wrapped=false; entry_count=0; hidden_mask=0; usb_charger=false; chosen=0; tname=none; seq=0; gen=""; cbytes=0
+  wrapped=false; entry_count=0; hidden_mask=0; usb_charger=false; timeout_seconds=5; menu_theme=refind; chosen=0; tname=none; seq=0; gen=""; cbytes=0
   same_selector=false; same_pogo=false; same_core=false
   entries_arr="[]"
   if info=$("$request" status --device "$bootdev" --payload-dir "$payload" 2>/dev/null); then
@@ -410,6 +436,8 @@ piano_fast_status() {
     entry_count=$(json_field_num "$info" entry_count)
     hidden_mask=$(json_field_num "$info" hidden_mask)
     usb_charger=$(json_field_bool "$info" usb_charger_mode)
+    timeout_seconds=$(json_timeout_seconds "$info")
+    menu_theme=$(json_menu_theme "$info")
     chosen=$(json_field_num "$info" target)
     tname=$(json_field_str "$info" target_name)
     seq=$(json_field_num "$info" sequence)
@@ -447,6 +475,8 @@ piano_fast_status() {
          [ "$(json_field_str "$lc" slot)" = "$slot" ] &&
          [ "$(json_field_bool "$lc" wrapped)" = true ] &&
          [ "$(json_field_str "$lc" generation)" = "$gen" ] &&
+         [ "$(json_field_num "$lc" timeout_seconds)" = "$timeout_seconds" ] &&
+         [ "$(json_field_str "$lc" menu_theme)" = "$menu_theme" ] &&
          [ "$(json_field_bool "$lc" same_selector)" = "$same_selector" ] &&
          [ "$(json_field_bool "$lc" same_pogo)" = "$same_pogo" ] &&
          [ "$(json_field_bool "$lc" kernel_matches_running)" = true ] &&
@@ -480,8 +510,8 @@ piano_fast_status() {
     fast_ota_slot="$slot"
   fi
 
-  printf '{"operation":"fast-status","partial":%s,"needs_deep_check":%s,"boot_id":"%s","format":"PIANO-MULTIv2","wrapped":%s,"foreign_wrapper":false,"foreign_restorable":false,"legacy_format":"","entry_count":%s,"max_entries":6,"hidden_mask":%s,"usb_charger_mode":%s,"same_core":%s,"same_entries":true,"same_selector":%s,"same_pogo":%s,"kernel_matches_running":true,"needs_ota_update":false,"ota_signal":"%s","ota_state":"%s","ota_target_slot":"%s","boot_used_bytes":%s,"boot_free_bytes":%s,"boot_max_bytes":100663296,"boot_kernel_release":"%s","running_kernel_release":"%s","slot":"%s","other_slot":"%s","other_present":%s,"other_valid":%s,"other_wrapped":%s,"other_same_core":%s,"other_kernel_release":"%s","other_stock_sha256":"%s","can_patch_inactive":%s,"target":%s,"target_name":"%s","sequence":%s,"generation":"%s","selector_sha256":"%s","unlocked":%s,"module_version":"%s","entries":%s,"config_entries":%s}\n' \
-    "$partial" "$needs_deep" "$boot_id" "$wrapped" "${entry_count:-0}" "${hidden_mask:-0}" "$usb_charger" \
+  printf '{"operation":"fast-status","partial":%s,"needs_deep_check":%s,"boot_id":"%s","format":"PIANO-MULTIv2","wrapped":%s,"foreign_wrapper":false,"foreign_restorable":false,"legacy_format":"","entry_count":%s,"max_entries":6,"hidden_mask":%s,"usb_charger_mode":%s,"timeout_seconds":%s,"menu_theme":"%s","same_core":%s,"same_entries":true,"same_selector":%s,"same_pogo":%s,"kernel_matches_running":true,"needs_ota_update":false,"ota_signal":"%s","ota_state":"%s","ota_target_slot":"%s","boot_used_bytes":%s,"boot_free_bytes":%s,"boot_max_bytes":100663296,"boot_kernel_release":"%s","running_kernel_release":"%s","slot":"%s","other_slot":"%s","other_present":%s,"other_valid":%s,"other_wrapped":%s,"other_same_core":%s,"other_kernel_release":"%s","other_stock_sha256":"%s","can_patch_inactive":%s,"target":%s,"target_name":"%s","sequence":%s,"generation":"%s","selector_sha256":"%s","unlocked":%s,"module_version":"%s","entries":%s,"config_entries":%s}\n' \
+    "$partial" "$needs_deep" "$boot_id" "$wrapped" "${entry_count:-0}" "${hidden_mask:-0}" "$usb_charger" "$timeout_seconds" "$menu_theme" \
     "$same_core" "$same_selector" "$same_pogo" "$ota_signal" "$fast_ota" "$fast_ota_slot" \
     "$used_est" "$free_est" "$boot_rel" "$run_rel" "$slot" "$other_slot" \
     "$other_present" "$other_valid" "$other_wrapped" "$other_same_core" \
@@ -498,7 +528,7 @@ piano_quick_status() {
 
   # 1. Inspect active slot directly from BOOT (zero disk .uefi hashing)
   full=$(inspect_active_status) || {
-    echo "无法读取当前 BOOT 或校验模块引导组件。" >&2
+    echo "無法讀取目前的 BOOT 或驗證模組的引導元件。" >&2
     return 1
   }
   wrapped=$(json_field_bool "$full" wrapped)
@@ -520,6 +550,8 @@ piano_quick_status() {
   entry_count=$(json_field_num "$full" entry_count)
   hidden_mask=$(json_field_num "$full" hidden_mask)
   usb_charger=$(json_field_bool "$full" usb_charger_mode)
+  timeout_seconds=$(json_timeout_seconds "$full")
+  menu_theme=$(json_menu_theme "$full")
   boot_used=$(json_field_num "$full" boot_used_bytes)
   boot_free=$(json_field_num "$full" boot_free_bytes)
   boot_max=$(json_field_num "$full" boot_max_bytes)
@@ -539,6 +571,8 @@ piano_quick_status() {
       [ -n "$hm" ] && hidden_mask="$hm"
       uc=$(json_field_bool "$info" usb_charger_mode)
       [ -n "$uc" ] && usb_charger="$uc"
+      timeout_seconds=$(json_timeout_seconds "$info")
+      menu_theme=$(json_menu_theme "$info")
     fi
   fi
 
@@ -546,7 +580,7 @@ piano_quick_status() {
   other_present=false; other_wrapped=false; other_foreign=false; other_foreign_restorable=false
   other_same_core=false; other_same_sel=false; other_same_pogo=false; other_gen=""
   other_rel=""; other_stock_sha=""; other_valid=false
-  other_target=""; other_hidden=""; other_usb_charger="false"
+  other_target=""; other_hidden=""; other_usb_charger="false"; other_timeout_seconds=5; other_menu_theme=refind
   if [ -b "$other_bootdev" ] || { [ -n "${PIANO_BOOT_DIR:-}" ] && [ -f "$other_bootdev" ]; }; then
     other_present=true
     if "$request" status --device "$other_bootdev" >/dev/null 2>&1; then
@@ -570,6 +604,8 @@ piano_quick_status() {
       other_target=$(json_field_num "$ofull" target)
       other_hidden=$(json_field_num "$ofull" hidden_mask)
       other_usb_charger=$(json_field_bool "$ofull" usb_charger_mode)
+      other_timeout_seconds=$(json_timeout_seconds "$ofull")
+      other_menu_theme=$(json_menu_theme "$ofull")
     fi
   fi
 
@@ -591,7 +627,9 @@ piano_quick_status() {
     if [ "$other_same_core" = true ] &&
        [ -n "$gen" ] && [ "$other_gen" = "$gen" ] &&
        [ -n "$chosen" ] && [ "$other_target" = "$chosen" ] && [ "$other_hidden" = "$hidden_mask" ] &&
-       [ "$other_usb_charger" = "$usb_charger" ]; then
+       [ "$other_usb_charger" = "$usb_charger" ] &&
+       [ "$other_timeout_seconds" = "$timeout_seconds" ] &&
+       [ "$other_menu_theme" = "$menu_theme" ]; then
       inactive_synced=true
     fi
   fi
@@ -648,9 +686,9 @@ piano_quick_status() {
     cfg_json=$(emit_config_entries_json)
   fi
 
-  qs_json=$(printf '{"operation":"quick-status","partial":false,"needs_deep_check":false,"boot_id":"%s","format":"PIANO-MULTIv2","wrapped":%s,"foreign_wrapper":%s,"foreign_restorable":%s,"legacy_format":"%s","entry_count":%s,"max_entries":6,"hidden_mask":%s,"usb_charger_mode":%s,"same_core":%s,"same_entries":%s,"same_selector":%s,"same_pogo":%s,"kernel_matches_running":%s,"needs_ota_update":%s,"ota_signal":"%s","ota_state":"%s","ota_target_slot":"%s","boot_used_bytes":%s,"boot_free_bytes":%s,"boot_max_bytes":%s,"boot_kernel_release":"%s","running_kernel_release":"%s","slot":"%s","other_slot":"%s","other_present":%s,"other_valid":%s,"other_wrapped":%s,"other_same_core":%s,"other_kernel_release":"%s","other_stock_sha256":"%s","can_patch_inactive":%s,"target":%s,"target_name":"%s","sequence":%s,"generation":"%s","selector_sha256":"%s","unlocked":%s,"module_version":"%s","entries":%s,"config_entries":%s}' \
+  qs_json=$(printf '{"operation":"quick-status","partial":false,"needs_deep_check":false,"boot_id":"%s","format":"PIANO-MULTIv2","wrapped":%s,"foreign_wrapper":%s,"foreign_restorable":%s,"legacy_format":"%s","entry_count":%s,"max_entries":6,"hidden_mask":%s,"usb_charger_mode":%s,"timeout_seconds":%s,"menu_theme":"%s","same_core":%s,"same_entries":%s,"same_selector":%s,"same_pogo":%s,"kernel_matches_running":%s,"needs_ota_update":%s,"ota_signal":"%s","ota_state":"%s","ota_target_slot":"%s","boot_used_bytes":%s,"boot_free_bytes":%s,"boot_max_bytes":%s,"boot_kernel_release":"%s","running_kernel_release":"%s","slot":"%s","other_slot":"%s","other_present":%s,"other_valid":%s,"other_wrapped":%s,"other_same_core":%s,"other_kernel_release":"%s","other_stock_sha256":"%s","can_patch_inactive":%s,"target":%s,"target_name":"%s","sequence":%s,"generation":"%s","selector_sha256":"%s","unlocked":%s,"module_version":"%s","entries":%s,"config_entries":%s}' \
     "$boot_id" "$wrapped" "$foreign" "$foreign_restorable" "$(json_escape "$legacy_fmt")" \
-    "${entry_count:-0}" "${hidden_mask:-0}" "$usb_charger" \
+    "${entry_count:-0}" "${hidden_mask:-0}" "$usb_charger" "$timeout_seconds" "$menu_theme" \
     "$same_core" "$same_entries" "$same_selector" "$same_pogo" "$kmatch" "$needs_ota" \
     "$ota_signal" "$ota_state" "$ota_target_slot" \
     "${boot_used:-0}" "${boot_free:-0}" "${boot_max:-100663296}" \
@@ -721,12 +759,12 @@ validate_user_path() {
   p="$1"
   case "$p" in
     /sdcard/*|/storage/emulated/0/*|/data/adb/piano-multiboot/*) ;;
-    *) echo "出于安全考虑，仅允许从 /sdcard/、/storage/emulated/0/ 或 /data/adb/piano-multiboot/ 读取 UEFI/子系统镜像。" >&2; exit 2 ;;
+    *) echo "為確保安全，只能從 /sdcard/、/storage/emulated/0/ 或 /data/adb/piano-multiboot/ 讀取 UEFI 或子系統映像檔。" >&2; exit 2 ;;
   esac
   case "$p" in
-    *..*|*\"*|*\'*|*\;*|*\|*|*\&*|*\$*|*\`*) echo "路径包含非法字符。" >&2; exit 2 ;;
+    *..*|*\"*|*\'*|*\;*|*\|*|*\&*|*\$*|*\`*) echo "路徑含有不允許的字元。" >&2; exit 2 ;;
   esac
-  [ -f "$p" ] || { echo "找不到文件: $p" >&2; exit 2; }
+  [ -f "$p" ] || { echo "找不到檔案「$p」。" >&2; exit 2; }
 }
 
 count_config_entries() {
@@ -755,24 +793,24 @@ get_config_line_by_idx() {
 validate_entry_name_shell() {
   _raw="$1"
   _trimmed=$(printf '%s' "$_raw" | sed 's/^ *//; s/ *$//; s/  */ /g')
-  [ -n "$_trimmed" ] || { echo "条目名称不能为空。" >&2; return 1; }
+  [ -n "$_trimmed" ] || { echo "請輸入項目名稱。" >&2; return 1; }
   _upper=$(printf '%s' "$_trimmed" | tr 'a-z' 'A-Z')
   _bad=$(printf '%s' "$_upper" | tr -d 'A-Z0-9 _.+-')
   if [ -n "$_bad" ]; then
-    echo "条目名称仅支持英文、数字、空格及 - _ . +（开机选单仅内置 ASCII 矢量字库）。" >&2
+    echo "項目名稱只能使用英文字母、數字、空格及 - _ . +，因為開機選單只內建 ASCII 向量字型。" >&2
     return 1
   fi
   _alnum=$(printf '%s' "$_upper" | tr -cd 'A-Z0-9')
   if [ -z "$_alnum" ]; then
-    echo "条目名称至少需要包含一个英文字母或数字。" >&2
+    echo "項目名稱至少須包含一個英文字母或數字。" >&2
     return 1
   fi
   if [ "${#_upper}" -gt 15 ]; then
-    echo "条目名称不能超过 15 个字符。" >&2
+    echo "項目名稱不能超過 15 個字元。" >&2
     return 1
   fi
   if [ "$_upper" = "ANDROID" ]; then
-    echo "名称 ANDROID 已保留给默认 Android 系统，请使用其他名称。" >&2
+    echo "ANDROID 是預設 Android 系統的保留名稱，請使用其他名稱。" >&2
     return 1
   fi
   printf '%s' "$_upper"
@@ -821,14 +859,14 @@ do_add_entry() {
   is_live=false
   boot_is_wrapped && is_live=true
   if [ "$is_live" = "true" ]; then
-    op_log_init "准备新增 OS / UEFI 条目 ($src)"
+    op_log_init "準備從「$src」新增作業系統或 UEFI 項目"
     piano_check_unlocked
-    live_info=$("$request" status --device "$bootdev" 2>/dev/null) || { op_log -1 "无法读取当前 BOOT"; exit 1; }
+    live_info=$("$request" status --device "$bootdev" 2>/dev/null) || { op_log -1 "無法讀取目前的 BOOT"; exit 1; }
     live_cnt=$(json_field_num "$live_info" entry_count)
-    [ "${live_cnt:-0}" -lt 6 ] || { op_log -1 "已达上限 6 个条目"; echo "最多支持 6 个系统条目（Android + 5 个 UEFI/OS），请先移除一个条目。" >&2; exit 2; }
+    [ "${live_cnt:-0}" -lt 6 ] || { op_log -1 "已達 6 個項目的上限"; echo "最多可加入 6 個開機項目（Android 和 5 個 UEFI 或作業系統），請先移除一個項目。" >&2; exit 2; }
   else
     cur_n=$(count_config_entries)
-    [ "$cur_n" -lt 5 ] || { echo "最多支持 6 个系统条目（Android + 5 个 UEFI/OS），请先移除一个条目。" >&2; exit 2; }
+    [ "$cur_n" -lt 5 ] || { echo "最多可加入 6 個開機項目（Android 和 5 個 UEFI 或作業系統），請先移除一個項目。" >&2; exit 2; }
   fi
 
   tmp_conf="$STATE_DIR/entries.tmp.$$"
@@ -837,16 +875,16 @@ do_add_entry() {
 
   validate_user_path "$src"
   if [ -n "$opt_name" ]; then
-    opt_name=$(validate_entry_name_shell "$opt_name") || { [ "$is_live" != "true" ] || op_log -1 "条目名称不合法"; exit 2; }
+    opt_name=$(validate_entry_name_shell "$opt_name") || { [ "$is_live" != "true" ] || op_log -1 "項目名稱無效"; exit 2; }
     if [ "$is_live" = "true" ]; then
       if live_entry_name_exists "$opt_name"; then
-        op_log -1 "条目名称重复: $opt_name"
-        echo "已存在同名条目「$opt_name」，请更换名称。" >&2
+        op_log -1 "項目名稱「$opt_name」重複"
+        echo "已有名為「$opt_name」的項目，請使用其他名稱。" >&2
         exit 2
       fi
     else
       if entry_name_exists "$opt_name"; then
-        echo "已存在同名条目「$opt_name」，请更换名称。" >&2
+        echo "已有名為「$opt_name」的項目，請使用其他名稱。" >&2
         exit 2
       fi
     fi
@@ -861,7 +899,7 @@ do_add_entry() {
   icon_a=""; [ -z "$opt_icon" ] || icon_a="--icon"
   acc_a="";  [ -z "$opt_accent" ] || acc_a="--accent"
 
-  [ "$is_live" != "true" ] || op_log 10 "开始导入并封装 $src_base"
+  [ "$is_live" != "true" ] || op_log 10 "正在匯入並封裝「$src_base」"
   # shellcheck disable=SC2086
   imp=$("$repack" import-uefi --file "$src" --payload-dir "$payload" \
     ${name_a:+$name_a "$opt_name"} ${icon_a:+$icon_a "$opt_icon"} ${acc_a:+$acc_a "$opt_accent"} \
@@ -876,8 +914,8 @@ do_add_entry() {
 
   if [ "$is_live" = "true" ]; then
     if live_entry_name_exists "$f_name"; then
-      op_log -1 "条目名称重复: $f_name"
-      echo "已存在同名条目「$f_name」，请更换名称。" >&2
+      op_log -1 "項目名稱「$f_name」重複"
+      echo "已有名為「$f_name」的項目，請使用其他名稱。" >&2
       exit 2
     fi
     out=$("$repack" install --device "$bootdev" --payload-dir "$payload" \
@@ -887,11 +925,11 @@ do_add_entry() {
     printf '%s\n' "$out" > "$INSTALL_STATE" 2>/dev/null || true
     rm -f "$LAST_CHECK" 2>/dev/null || true
     sync_backup_from_boot "$(json_field_str "$out" generation)" 2>/dev/null || true
-    op_log 99 "已新增条目 $f_name ($src_base) 并更新 BOOT"
+    op_log 99 "已新增項目「$f_name」（$src_base）並更新 BOOT"
     emit_boot_op_result "$out"
   else
     if entry_name_exists "$f_name"; then
-      echo "已存在同名条目「$f_name」，请更换名称。" >&2
+      echo "已有名為「$f_name」的項目，請使用其他名稱。" >&2
       exit 2
     fi
     cp -f "$ENTRIES_CONF" "$tmp_conf"
@@ -909,21 +947,21 @@ do_upgrade_entry() {
   is_live=false
   boot_is_wrapped && is_live=true
   if [ "$is_live" = "true" ]; then
-    op_log_init "准备升级条目 #$idx"
+    op_log_init "準備升級項目 #$idx"
     piano_check_unlocked
   fi
-  case "$idx" in [1-5]) ;; *) op_log -1 "非法条目编号"; echo "条目编号必须为 1..5（Android 条目 0 由系统自身内核提供）。" >&2; exit 2 ;; esac
+  case "$idx" in [1-5]) ;; *) op_log -1 "項目編號無效"; echo "項目編號須為 1 至 5。編號 0 保留給使用原廠核心的 Android 系統。" >&2; exit 2 ;; esac
   validate_user_path "$fp"
 
   if [ "$is_live" = "true" ]; then
-    ej=$(get_live_entry_json "$idx") || { op_log -1 "找不到条目 #$idx"; echo "找不到条目 #$idx" >&2; exit 2; }
-    [ -n "$ej" ] || { op_log -1 "找不到条目 #$idx"; echo "找不到条目 #$idx" >&2; exit 2; }
+    ej=$(get_live_entry_json "$idx") || { op_log -1 "找不到項目 #$idx"; echo "找不到項目 #$idx" >&2; exit 2; }
+    [ -n "$ej" ] || { op_log -1 "找不到項目 #$idx"; echo "找不到項目 #$idx" >&2; exit 2; }
     ekey="live-$idx"
     ename=$(json_field_str "$ej" name)
     eicon=$(json_field_str "$ej" icon)
     eacc=$(json_field_str "$ej" accent | tr -d '#' | tr 'a-f' 'A-F')
   else
-    line=$(get_config_line_by_idx "$idx") || { echo "找不到条目 #$idx" >&2; exit 2; }
+    line=$(get_config_line_by_idx "$idx") || { echo "找不到項目 #$idx" >&2; exit 2; }
     ekey=$(printf '%s' "$line" | cut -d'|' -f1)
     ename=$(printf '%s' "$line" | cut -d'|' -f2)
     eicon=$(printf '%s' "$line" | cut -d'|' -f3)
@@ -931,7 +969,7 @@ do_upgrade_entry() {
   fi
 
   src_base=$(basename "$fp")
-  [ "$is_live" != "true" ] || op_log 10 "正在导入新镜像 $src_base → 替换 $ename"
+  [ "$is_live" != "true" ] || op_log 10 "正在匯入新映像檔「$src_base」以取代「$ename」"
   dw=1; [ "$opt_dw" != "0" ] || dw=0
   tmp_uefi="$ENTRIES_DIR/$ekey.tmp.$$"
   final_uefi="$ENTRIES_DIR/$ekey.uefi"
@@ -951,7 +989,7 @@ do_upgrade_entry() {
     printf '%s\n' "$out" > "$INSTALL_STATE" 2>/dev/null || true
     rm -f "$LAST_CHECK" 2>/dev/null || true
     sync_backup_from_boot "$(json_field_str "$out" generation)" 2>/dev/null || true
-    op_log 99 "条目 $ename 升级完成 ($src_base)"
+    op_log 99 "項目「$ename」已升級（$src_base）"
     emit_boot_op_result "$out"
   else
     : > "$tmp_conf"
@@ -984,7 +1022,7 @@ config_entry_path() {
 }
 
 do_windows_direct_info() {
-  case "$1" in [1-5]) ;; *) echo "非法条目编号" >&2; exit 2 ;; esac
+  case "$1" in [1-5]) ;; *) echo "項目編號無效" >&2; exit 2 ;; esac
   if boot_is_wrapped; then
     exec "$repack" windows-direct-info --device "$bootdev" --entry-id "$1"
   fi
@@ -995,11 +1033,11 @@ do_windows_direct_info() {
 
 do_windows_direct_entry() {
   idx="$1"; dw="$2"; sec="$3"
-  case "$idx" in [1-5]) ;; *) echo "非法条目编号" >&2; exit 2 ;; esac
+  case "$idx" in [1-5]) ;; *) echo "項目編號無效" >&2; exit 2 ;; esac
   live=false
   if boot_is_wrapped; then
     live=true
-    op_log_init "正在设置 AuxiliaryOS 的 Windows 直启 (#$idx)"
+    op_log_init "正在設定 AuxiliaryOS 項目 #$idx 的 Windows 直接啟動選項"
     piano_check_unlocked
   fi
   tmp_uefi="$ENTRIES_DIR/windows-direct.tmp.$$"
@@ -1017,9 +1055,9 @@ do_windows_direct_entry() {
   else
     line=$(get_config_line_by_idx "$idx" || true)
     cf=$(config_entry_path "$line" || true)
-    [ -f "$cf" ] || { echo "找不到条目 #$idx" >&2; exit 2; }
+    [ -f "$cf" ] || { echo "找不到項目 #$idx" >&2; exit 2; }
     info=$("$repack" inspect-uefi --file "$cf")
-    [ "$(json_field_str "$info" kind)" = auxos ] || { echo "该条目不是 AuxiliaryOS" >&2; exit 2; }
+    [ "$(json_field_str "$info" kind)" = auxos ] || { echo "此項目不屬於 AuxiliaryOS" >&2; exit 2; }
     "$repack" import-uefi --file "$cf" --direct-windows "$dw" --windows-menu-seconds "$sec" \
       --output "$tmp_uefi" >/dev/null
     key=$(printf '%s' "$line" | cut -d'|' -f1)
@@ -1051,10 +1089,10 @@ do_remove_entry() {
   is_live=false
   boot_is_wrapped && is_live=true
   if [ "$is_live" = "true" ]; then
-    op_log_init "准备移除条目 #$idx 并释放 BOOT 空间"
+    op_log_init "準備移除項目 #$idx 並釋出 BOOT 空間"
     piano_check_unlocked
   fi
-  case "$idx" in [1-5]) ;; *) op_log -1 "只能移除次级条目 1..5"; echo "只能移除次级条目 1..5（Android 条目 0 不可移除）。" >&2; exit 2 ;; esac
+  case "$idx" in [1-5]) ;; *) op_log -1 "只能移除編號 1 至 5 的項目"; echo "只能移除編號 1 至 5 的項目，無法移除 Android（編號 0）。" >&2; exit 2 ;; esac
 
   if [ "$is_live" = "true" ]; then
     out=$("$repack" install --device "$bootdev" --payload-dir "$payload" \
@@ -1062,10 +1100,10 @@ do_remove_entry() {
     printf '%s\n' "$out" > "$INSTALL_STATE" 2>/dev/null || true
     rm -f "$LAST_CHECK" 2>/dev/null || true
     sync_backup_from_boot "$(json_field_str "$out" generation)" 2>/dev/null || true
-    op_log 99 "已移除条目 #$idx 并释放 BOOT 空间"
+    op_log 99 "已移除項目 #$idx 並釋出 BOOT 空間"
     emit_boot_op_result "$out"
   else
-    line=$(get_config_line_by_idx "$idx") || { echo "找不到条目 #$idx" >&2; exit 2; }
+    line=$(get_config_line_by_idx "$idx") || { echo "找不到項目 #$idx" >&2; exit 2; }
     ekey=$(printf '%s' "$line" | cut -d'|' -f1)
     epath=$(printf '%s' "$line" | cut -d'|' -f5)
     tmp_conf="$STATE_DIR/entries.tmp.$$"
@@ -1184,52 +1222,77 @@ case "$operation" in
     ota_st=$(json_field_str "$info" ota_state)
     ec=$(json_field_num "$info" entry_count)
     tname=$(json_field_str "$info" target_name)
-    echo "Piano 统一多系统引导助手 (MultiBoot v2)"
-    echo "当前槽位: $slot | 非活动槽位: $other_slot | 已装载系统条目: ${ec:-0}/6"
+    echo "Piano 多系統引導"
+    echo "目前使用的槽位 $slot ｜ 備用槽位 $other_slot ｜ 已載入的開機項目 ${ec:-0}/6"
     case "$ota_st" in
       pre_reboot_ota|pre_reboot_ota_candidate)
-        echo "OTA 自动检测: 发现非活动槽位 ($other_slot) 存在新版原厂 BOOT，可在重启前于 WebUI 一键预装！" ;;
+        echo "OTA 已將新版原廠 BOOT 寫入備用槽位（$other_slot），可在重新啟動前開啟 WebUI 預先安裝多系統引導。" ;;
       pre_reboot_ota_patched)
-        echo "非活动槽位 ($other_slot) 已预装多系统引导。" ;;
+        echo "已在備用槽位（$other_slot）預先安裝多系統引導。" ;;
       pre_reboot_ota_stale)
-        echo "非活动槽位 ($other_slot) 的引导组件、条目或启动设置与当前槽位不一致。" ;;
+        echo "備用槽位（$other_slot）的引導元件、項目或啟動設定與目前槽位不一致。" ;;
       post_reboot_ota)
-        echo "OTA 自动检测: 当前槽位 ($slot) 为原厂 BOOT（内核校验一致），打开 WebUI 可一键恢复多系统引导！" ;;
+        echo "OTA 更新後，目前槽位（$slot）使用原廠 BOOT，核心驗證相符。可開啟 WebUI 恢復多系統引導。" ;;
       not_installed)
-        echo "当前状态: 尚未安装多系统引导（当前为原厂 BOOT），打开 WebUI 导入系统镜像后一键安装。" ;;
+        echo "目前使用原廠 BOOT，尚未安裝多系統引導。請開啟 WebUI，匯入系統映像檔後再安裝。" ;;
       migrate_multiboot)
-        echo "当前状态: 检测到可无损迁移的 SunUEFI 合体引导，打开 WebUI 可一键升级至 MultiBoot v2。" ;;
+        echo "偵測到可移轉的 SunUEFI 整合式引導。可開啟 WebUI 升級多系統引導並保留原有項目。" ;;
       *)
         if [ "$tname" = "menu" ] || [ -z "$tname" ]; then
-          echo "启动策略: 开机弹出多系统选单（按住音量键可强制显示全部条目）"
+          echo "開機時會顯示多系統選單。按住音量鍵可顯示所有項目。"
         else
-          echo "启动策略: 直进 $tname（开机按住音量键可唤出完整选单）"
+          echo "開機時會直接進入 $tname。按住音量鍵可顯示完整選單。"
         fi ;;
     esac
     ;;
   switch|switch-reboot)
-    [ -n "$arg1" ] || { echo "缺少目标参数" >&2; exit 2; }
-    op_log_init "正在写入开机目标: $arg1 ($bootdev)"
+    [ -n "$arg1" ] || { echo "請指定啟動目標。" >&2; exit 2; }
+    op_log_init "正在將啟動目標「$arg1」寫入 $bootdev"
     res=$("$request" set --device "$bootdev" --target "$arg1")
     if [ "$operation" = "switch-reboot" ]; then
-      op_log 99 "启动方式已写入，1 秒后自动重启设备..."
+      op_log 99 "已儲存啟動方式，裝置將於 1 秒後自動重新啟動…"
       (sleep 1; /system/bin/reboot) 9>&- >/dev/null 2>&1 </dev/null &
       printf '{"operation":"switch-reboot","target":"%s","rebooting":true}\n' "$(json_escape "$arg1")"
     else
-      op_log 99 "启动方式已原子保存"
+      op_log 99 "已儲存啟動方式"
       printf '%s\n' "$res"
     fi
     ;;
   set-hidden)
-    case "$arg1" in [1-5]) ;; *) echo "仅次级条目 1..5 支持显示/隐藏（Android 条目 0 不可隐藏）。" >&2; exit 2 ;; esac
+    case "$arg1" in [1-5]) ;; *) echo "只能顯示或隱藏編號 1 至 5 的項目，無法隱藏 Android（編號 0）。" >&2; exit 2 ;; esac
     if [ "$arg2" = "1" ] || [ "$arg2" = "true" ]; then
-      op_log_init "原子隐藏选单条目 #$arg1 (仅修改 4 KiB 请求页)"
+      op_log_init "正在隱藏選單項目 #$arg1（只修改 4 KiB 的請求頁面）"
       out=$("$request" set --device "$bootdev" --hide "$arg1")
     else
-      op_log_init "原子恢复显示选单条目 #$arg1 (仅修改 4 KiB 请求页)"
+      op_log_init "正在重新顯示選單項目 #$arg1（只修改 4 KiB 的請求頁面）"
       out=$("$request" set --device "$bootdev" --show "$arg1")
     fi
-    op_log 99 "选单显示状态已更新"
+    op_log 99 "已更新選單項目的顯示設定"
+    printf '%s\n' "$out"
+    ;;
+  set-timeout|set-theme)
+    if [ "$operation" = set-theme ]; then
+      valid_menu_theme "$arg1" || { echo "開機主題只能選擇 refind 或 dark。" >&2; exit 2; }
+      menu_option=--theme
+      menu_label="開機主題"
+    else
+      valid_timeout_seconds "$arg1" || { echo "倒數時間須為 1 至 60 秒，請輸入整數。" >&2; exit 2; }
+      menu_option=--timeout
+      menu_label="自動開機倒數計時"
+    fi
+    piano_check_unlocked
+    st_chk=$("$request" status --device "$bootdev" --payload-dir "$payload" 2>/dev/null || true)
+    generation=$(json_field_str "$st_chk" generation)
+    if [ "$(json_field_bool "$st_chk" wrapped)" != true ] ||
+       [ "$(json_field_bool "$st_chk" same_selector)" != true ] ||
+       [ "${#generation}" -ne 32 ]; then
+      echo "請先同步目前槽位的引導元件，再設定${menu_label}。" >&2
+      exit 1
+    fi
+    op_log_init "正在將${menu_label}設為 $arg1"
+    out=$("$request" set --device "$bootdev" --expect-generation "$generation" "$menu_option" "$arg1")
+    rm -f "$LAST_CHECK" 2>/dev/null || true
+    op_log 99 "${menu_label}已更新"
     printf '%s\n' "$out"
     ;;
   set-usb-charger)
@@ -1237,18 +1300,18 @@ case "$operation" in
       st_chk=$("$request" status --device "$bootdev" --payload-dir "$payload" 2>/dev/null || true)
       if [ "$(json_field_bool "$st_chk" wrapped)" != true ] ||
          [ "$(json_field_bool "$st_chk" same_selector)" != true ]; then
-        echo "当前槽位 BOOT 中的引导组件（selector.bin）与当前模块不一致，请先同步引导组件后再开启关机插电充电模式。" >&2
+        echo "目前槽位的引導元件（selector.bin）與模組不一致。請先同步引導元件，再啟用關機充電模式。" >&2
         exit 1
       fi
-      op_log_init "原子开启关机插电充电模式 (仅修改 4 KiB 请求页)"
+      op_log_init "正在啟用關機充電模式（只修改 4 KiB 的請求頁面）"
       out=$("$request" set --device "$bootdev" --usb-charger 1)
     elif [ "$arg1" = "0" ] || [ "$arg1" = "false" ]; then
-      op_log_init "原子关闭关机插电充电模式 (仅修改 4 KiB 请求页)"
+      op_log_init "正在停用關機充電模式（只修改 4 KiB 的請求頁面）"
       out=$("$request" set --device "$bootdev" --usb-charger 0)
     else
-      echo "参数无效：请传入 0 或 1。" >&2; exit 2
+      echo "參數無效，請輸入 0 或 1。" >&2; exit 2
     fi
-    op_log 99 "关机插电充电模式已更新"
+    op_log 99 "已更新關機充電模式"
     printf '%s\n' "$out"
     ;;
   auto-upgrade-on-install)
@@ -1274,7 +1337,7 @@ case "$operation" in
     do_remove_entry "$arg1"
     ;;
   reinstall)
-    op_log_init "正在安装 / 同步 MultiBoot v2 至当前槽位 ($slot)"
+    op_log_init "正在為目前槽位（$slot）安裝或同步多系統引導"
     piano_check_unlocked
     if boot_is_wrapped; then
       out=$("$repack" install --device "$bootdev" --payload-dir "$payload" \
@@ -1287,28 +1350,32 @@ case "$operation" in
     printf '%s\n' "$out" > "$INSTALL_STATE" 2>/dev/null || true
     rm -f "$LAST_CHECK" 2>/dev/null || true
     sync_backup_from_boot "$(json_field_str "$out" generation)" 2>/dev/null || true
-    op_log 99 "当前槽位 ($slot) MultiBoot v2 写入并校验完成"
+    op_log 99 "目前槽位（$slot）的多系統引導已寫入並通過驗證"
     emit_boot_op_result "$out"
     ;;
   install-inactive)
-    op_log_init "正在预装 MultiBoot v2 至非活动槽位 ($other_slot)"
+    op_log_init "正在為備用槽位（$other_slot）預先安裝多系統引導"
     piano_check_unlocked
-    [ -b "$other_bootdev" ] || { [ -n "${PIANO_BOOT_DIR:-}" ] && [ -f "$other_bootdev" ]; } || { op_log -1 "找不到非活动槽位: $other_bootdev"; echo "找不到非活动槽位块设备: $other_bootdev" >&2; exit 1; }
+    [ -b "$other_bootdev" ] || { [ -n "${PIANO_BOOT_DIR:-}" ] && [ -f "$other_bootdev" ]; } || { op_log -1 "找不到備用槽位「$other_bootdev」"; echo "找不到備用槽位的區塊裝置「$other_bootdev」。" >&2; exit 1; }
     sig=$(detect_ab_ota_signal)
-    [ "$sig" != "in_progress" ] || { op_log -1 "OTA 正在后台写入中"; echo "OTA 正在后台写入非活动槽位，请等待系统提示重启后再执行！" >&2; exit 1; }
+    [ "$sig" != "in_progress" ] || { op_log -1 "OTA 正在背景寫入更新"; echo "OTA 正在將更新寫入備用槽位。請等系統提示重新啟動時再試一次。" >&2; exit 1; }
     tgt=menu
     hmask=0
     uchg=0
+    timeout_seconds=5
+    menu_theme=refind
     if boot_is_wrapped; then
       active_info=$("$request" status --device "$bootdev" 2>/dev/null) || {
-        echo "无法读取当前槽位的启动目标和隐藏状态。" >&2
+        echo "無法讀取目前槽位的啟動目標與項目隱藏設定。" >&2
         exit 1
       }
       current_target=$(json_field_num "$active_info" target)
       hmask=$(json_field_num "$active_info" hidden_mask)
       [ "$(json_field_bool "$active_info" usb_charger_mode)" = true ] && uchg=1
+      timeout_seconds=$(json_timeout_seconds "$active_info")
+      menu_theme=$(json_menu_theme "$active_info")
       [ -n "$current_target" ] && [ -n "$hmask" ] || {
-        echo "无法读取当前槽位的启动目标和隐藏状态。" >&2
+        echo "無法讀取目前槽位的啟動目標與項目隱藏設定。" >&2
         exit 1
       }
       if [ "$current_target" -ge 1 ]; then
@@ -1316,47 +1383,47 @@ case "$operation" in
       fi
       out=$("$repack" install --device "$other_bootdev" --payload-dir "$payload" \
         --entries-from-boot "$bootdev" \
-        --target "$tgt" --hidden-mask "$hmask" --usb-charger "$uchg" --execute)
+        --target "$tgt" --hidden-mask "$hmask" --usb-charger "$uchg" --timeout "$timeout_seconds" --theme "$menu_theme" --execute)
     else
       prune_missing_entry_paths 2>/dev/null || true
       out=$("$repack" install --device "$other_bootdev" --payload-dir "$payload" \
         --entries-file "$ENTRIES_CONF" \
-        --target "$tgt" --hidden-mask "$hmask" --usb-charger "$uchg" --execute)
+        --target "$tgt" --hidden-mask "$hmask" --usb-charger "$uchg" --timeout "$timeout_seconds" --theme "$menu_theme" --execute)
     fi
     prep_sha=$(json_field_str "$out" stock_sha256)
-    [ "${#prep_sha}" -eq 64 ] || { echo "非活动槽位已写入，但缺少原厂 BOOT 校验值。" >&2; exit 1; }
+    [ "${#prep_sha}" -eq 64 ] || { echo "已寫入備用槽位，但缺少原廠 BOOT 的校驗值。" >&2; exit 1; }
     printf '{"source_slot":"%s","slot":"%s","stock_sha256":"%s"}\n' "$slot" "$other_slot" "$prep_sha" > "$INACTIVE_STATE.tmp"
     mv -f "$INACTIVE_STATE.tmp" "$INACTIVE_STATE"
     rm -f "$LAST_CHECK" 2>/dev/null || true
-    op_log 99 "非活动槽位 ($other_slot) 预装完成"
+    op_log 99 "已完成備用槽位（$other_slot）的預先安裝"
     emit_boot_op_result "$out"
     ;;
   restore-inactive)
-    op_log_init "正在还原非活动槽位 ($other_slot) 原厂 BOOT"
+    op_log_init "正在還原備用槽位（$other_slot）的原廠 BOOT"
     piano_check_unlocked
-    [ -b "$other_bootdev" ] || { [ -n "${PIANO_BOOT_DIR:-}" ] && [ -f "$other_bootdev" ]; } || { op_log -1 "找不到非活动槽位"; echo "找不到非活动槽位块设备: $other_bootdev" >&2; exit 1; }
+    [ -b "$other_bootdev" ] || { [ -n "${PIANO_BOOT_DIR:-}" ] && [ -f "$other_bootdev" ]; } || { op_log -1 "找不到備用槽位"; echo "找不到備用槽位的區塊裝置「$other_bootdev」。" >&2; exit 1; }
     sig=$(detect_ab_ota_signal)
-    [ "$sig" != "in_progress" ] || { echo "OTA 正在写入非活动槽位，已取消还原。" >&2; exit 1; }
+    [ "$sig" != "in_progress" ] || { echo "OTA 正在將更新寫入備用槽位，已取消還原。" >&2; exit 1; }
     out=$("$repack" restore --device "$other_bootdev" --execute)
     rm -f "$INACTIVE_STATE" "$LAST_CHECK" 2>/dev/null || true
     restored_sha=$(json_field_str "$out" stock_sha256)
     ( printf '%s:%s\n' "$other_slot" "$restored_sha" > "$STATE_DIR/seen-inactive-sha.txt" ) 2>/dev/null || true
-    op_log 99 "非活动槽位原厂 BOOT 还原完成"
+    op_log 99 "已還原備用槽位的原廠 BOOT"
     emit_boot_op_result "$out"
     ;;
   browse-dir)
     piano_browse_dir "$arg1"
     ;;
   restore)
-    op_log_init "正在还原当前槽位 ($slot) 原厂 BOOT"
+    op_log_init "正在還原目前槽位（$slot）的原廠 BOOT"
     piano_check_unlocked
     out=$("$repack" restore --device "$bootdev" --require-running-kernel --execute)
     rm -f "$INSTALL_STATE" "$LAST_CHECK" 2>/dev/null || true
-    op_log 99 "当前槽位 ($slot) 已还原为原厂 BOOT"
+    op_log 99 "已還原目前槽位（$slot）的原廠 BOOT"
     emit_boot_op_result "$out"
     ;;
   *)
-    echo "未知操作: $operation" >&2
+    echo "無法辨識操作「$operation」。" >&2
     exit 2
     ;;
 esac
@@ -1368,7 +1435,7 @@ run_locked() {
     return
   fi
 
-  [ "${PIANO_NO_LOCK:-}" = 1 ] || flock -xn 9 || { echo "有其他多系统操作正在执行，请稍后重试。" >&2; return 1; }
+  [ "${PIANO_NO_LOCK:-}" = 1 ] || flock -xn 9 || { echo "其他多系統操作正在執行，請稍後再試。" >&2; return 1; }
   if ! ( : > "$OP_LOG" && : > "$OP_OUT" && : > "$OP_ERR" &&
          rm -f "$OP_PID" && printf 'running\n' > "$OP_STATE.tmp" && mv -f "$OP_STATE.tmp" "$OP_STATE" ) 2>/dev/null; then
     case "$operation" in
@@ -1379,7 +1446,7 @@ run_locked() {
         return
         ;;
       *)
-        echo "无法写入状态目录 ($OP_DIR)，请检查存储空间。" >&2
+        echo "無法寫入狀態目錄「$OP_DIR」，請檢查儲存空間。" >&2
         return 1
         ;;
     esac
@@ -1411,7 +1478,7 @@ case "$operation" in
           PIANO_NO_LOCK=1 run_locked
           ;;
         *)
-          echo "无法创建操作锁 ($OP_DIR/entries.lock)，请检查存储空间。" >&2
+          echo "無法建立操作鎖定檔「$OP_DIR/entries.lock」，請檢查儲存空間。" >&2
           exit 1
           ;;
       esac

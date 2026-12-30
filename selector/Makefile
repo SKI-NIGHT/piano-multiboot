@@ -30,7 +30,7 @@ $(OUT)/EarlyTrace.o: EarlyTrace.c EarlyTrace.h | $(OUT)
 	$(BOOTSELECT_CC) $(FLAGS) -c "$<" -o "$@"
 $(OUT)/Entry.o: Entry.S | $(OUT)
 	$(BOOTSELECT_CC) --target=aarch64-linux-gnu -c "$<" -o "$@"
-$(OUT)/EarlySplash.o: EarlySplash.c EarlyKeys.h EarlyPogo.h BootRequest.h BootSelect.h | $(OUT)
+$(OUT)/EarlySplash.o: EarlySplash.c RefindView.h RefindData.h EarlyKeys.h EarlyPogo.h BootRequest.h BootSelect.h | $(OUT)
 	$(BOOTSELECT_CC) $(FLAGS) -c "$<" -o "$@"
 $(OUT)/EarlyKeys.o: EarlyKeys.c EarlyKeys.h BootSelect.h | $(OUT)
 	$(BOOTSELECT_CC) $(FLAGS) -c "$<" -o "$@"

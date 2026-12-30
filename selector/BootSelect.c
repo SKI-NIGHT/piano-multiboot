@@ -538,6 +538,7 @@ int PianoBootSelectEntry(const PIANO_MULTI_META *M, const void *Fdt, uint64_t Ba
                             ? (Requested - PIANO_BOOT_REQUEST_ENTRY_BASE)
                             : 0U;
     unsigned Chosen = PianoEarlyChoose(Fdt, M, EffectiveHidden, DefaultIdx,
+                                       RequestFlags,
                                        Base + M->SelectorOffset, SelectorBytes,
                                        PogoFwLz4, PogoFwLz4Bytes);
     return (Chosen < M->EntryCount) ? (int)Chosen : 0;

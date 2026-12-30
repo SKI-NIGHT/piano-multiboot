@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /* Atomic ping-pong boot request & menu visibility (HiddenMask) reader/writer for
  * unified Entry-Table PIANO-MULTIv2 BOOT images.
- * Touches ONLY the two 4 KiB PIANO-NEXTv1 v2 request pages; never repacks BOOT. */
+ * Touches ONLY the two 4 KiB PIANO-NEXTv1 request pages; never repacks BOOT. */
 #define _GNU_SOURCE
 #include "../selector/BootRequest.h"
 #include "../selector/BootSelect.h"
@@ -298,7 +298,7 @@ int main(int argc, char **argv) {
          "  [--payload-dir DIR]\n"
          "  [--target menu|entry:0..5|<entry-name>]\n"
          "  [--hidden-mask MASK] [--hide ENTRY_IDX] [--show ENTRY_IDX]\n"
-         "  [--usb-charger 0|1]\n"
+         "  [--usb-charger 0|1] [--timeout 1..60] [--theme refind|dark]\n"
          "  [--expect-generation HEX32]");
     return 0;
   }
@@ -311,6 +311,8 @@ int main(int argc, char **argv) {
   uint32_t set_hidden_mask = 0;
   uint32_t hide_bits = 0, show_bits = 0;
   int usb_charger_arg = -1;
+  int dark_theme_arg = -1;
+  unsigned timeout_arg = 0;
 
   for (int i = 2; i < argc; ++i) {
     if (!strcmp(argv[i], "--device") && i + 1 < argc) path = argv[++i];
@@ -328,6 +330,14 @@ int main(int argc, char **argv) {
       unsigned long idx = strtoul(argv[++i], NULL, 10);
       if (idx >= PIANO_MAX_ENTRIES) return fail("--show requires entry index 0..5");
       show_bits |= (1u << idx);
+    } else if (!strcmp(argv[i], "--theme") && i + 1 < argc) {
+      const char *v = argv[++i];
+      if (!writing || (strcmp(v, "refind") && strcmp(v, "dark")))
+        return fail("set --theme requires refind or dark");
+      dark_theme_arg = !strcmp(v, "dark");
+    } else if (!strcmp(argv[i], "--timeout") && i + 1 < argc) {
+      timeout_arg = PianoBootParseTimeout(argv[++i]);
+      if (!writing || !timeout_arg) return fail("set --timeout requires 1..60 seconds");
     } else if (!strcmp(argv[i], "--usb-charger") && i + 1 < argc) {
       const char *v = argv[++i];
       if (!strcmp(v, "1") || !strcmp(v, "true")) usb_charger_arg = 1;
@@ -384,7 +394,7 @@ int main(int argc, char **argv) {
   int rc = 0;
 
   if (writing) {
-    op_progress(25, "已定位 PIANO-NEXTv1 请求页 (offset 0x%" PRIx64 ", seq=%" PRIu64 ")", offset, sequence);
+    op_progress(25, "已找到 PIANO-NEXTv1 請求頁 (offset 0x%" PRIx64 ", seq=%" PRIu64 ")", offset, sequence);
     uint32_t new_target = chosen;
     if (target_arg) {
       if (resolve_target_arg(target_arg, &meta, &new_target) != 0) {
@@ -395,14 +405,15 @@ int main(int argc, char **argv) {
     uint32_t valid_bits = ((1u << meta.EntryCount) - 1u) & ~1u;
     uint32_t new_hidden = have_hidden_mask ? (set_hidden_mask & valid_bits) : hidden;
     new_hidden = (new_hidden | (hide_bits & valid_bits)) & ~(show_bits & valid_bits) & ~1u;
-    uint32_t new_flags = flags;
+    uint32_t new_flags = PianoBootWithTheme(flags, dark_theme_arg);
     if (usb_charger_arg == 1) new_flags |= PIANO_BOOT_REQ_FLAG_USB_CHARGER;
     else if (usb_charger_arg == 0) new_flags &= ~PIANO_BOOT_REQ_FLAG_USB_CHARGER;
+    if (timeout_arg) new_flags = PianoBootWithTimeout(new_flags, timeout_arg);
     new_flags &= PIANO_BOOT_REQ_FLAG_MASK;
 
     if (sequence == UINT64_MAX) { close(fd); return fail("sequence exhausted"); }
     unsigned page = !recs[0].valid ? 0u : !recs[1].valid ? 1u : (recs[0].sequence <= recs[1].sequence ? 0u : 1u);
-    op_progress(60, "原子写入 ping-pong 页 #%u (target=%u, hidden_mask=0x%x, flags=0x%x, seq=%" PRIu64 ")...",
+    op_progress(60, "正在以原子方式寫入交替頁面 #%u (target=%u, hidden_mask=0x%x, flags=0x%x, seq=%" PRIu64 ")...",
                 page, new_target, new_hidden, new_flags, sequence + 1u);
     unsigned char expected[PAGE], verify[PAGE];
     memcpy(expected, recs[page].page, PAGE);
@@ -450,7 +461,7 @@ int main(int argc, char **argv) {
     if (restore_ro && ioctl(fd, BLKROSET, &ro)) rc = fail("cannot restore BLKROSET");
     if (!rc) {
       sequence++; chosen = new_target; hidden = new_hidden; flags = new_flags;
-      op_progress(95, "4 KiB 原子写入与读回校验通过（未改动原厂内核）");
+      op_progress(95, "4 KiB 原子寫入及讀回驗證完成（未變更原廠核心）");
     }
   }
   close(fd);
@@ -460,11 +471,12 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < 16; ++i) snprintf(gen_hex + i * 2, 3, "%02x", gen[i]);
     target_to_lower_name(chosen, &meta, tname);
     printf("{\"wrapped\":true,\"format\":\"PIANO-MULTIv2\",\"entry_count\":%u,"
-           "\"hidden_mask\":%u,\"usb_charger_mode\":%s,\"target\":%u,\"target_name\":\"%s\","
+           "\"hidden_mask\":%u,\"usb_charger_mode\":%s,\"timeout_seconds\":%u,\"menu_theme\":\"%s\","
+           "\"target\":%u,\"target_name\":\"%s\","
            "\"sequence\":%" PRIu64 ",\"request_pages_offset\":%" PRIu64 ",\"container_bytes\":%" PRIu64
            ",\"generation\":\"%s\"",
            meta.EntryCount, hidden, (flags & PIANO_BOOT_REQ_FLAG_USB_CHARGER) ? "true" : "false",
-           chosen, tname, sequence, offset, meta.ContainerBytes, gen_hex);
+           PianoBootTimeoutSeconds(flags), PianoBootMenuTheme(flags), chosen, tname, sequence, offset, meta.ContainerBytes, gen_hex);
     if (have_payload_cmp) {
       printf(",\"same_selector\":%s,\"same_pogo\":%s,\"same_core\":%s",
              same_selector ? "true" : "false",

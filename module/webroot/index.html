@@ -1,47 +1,34 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-TW">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>Piano 多系统</title>
+  <title>Piano 多系統引導</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <div class="ambient"></div>
   <main class="app">
     <header class="topbar">
-      <div class="brand">
-        <div class="brand-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none">
-            <rect x="3" y="4" width="8" height="16" rx="2.5" fill="currentColor" opacity=".95"/>
-            <rect x="13" y="4" width="8" height="16" rx="2.5" fill="currentColor" opacity=".42"/>
-          </svg>
-        </div>
-        <div>
-          <h1>Piano 多系统</h1>
-          <p class="sub" data-i18n="subtitle">Xiaomi Pad 8 Pro · MultiBoot v2</p>
-        </div>
-      </div>
-
       <!-- Primary 2-Page Segmented Navigation (inline in landscape, row 2 in portrait) -->
-      <nav class="nav-tabs" role="tablist" aria-label="Pages">
+      <nav class="nav-tabs" role="tablist" aria-label="頁面導覽">
         <button id="tab-boot" class="nav-tab active" type="button" role="tab" aria-selected="true" aria-controls="page-boot">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>
           </svg>
-          <span data-i18n="navBoot">启动选择</span>
+          <span data-i18n="navBoot">開機選擇</span>
         </button>
         <button id="tab-entries" class="nav-tab" type="button" role="tab" aria-selected="false" aria-controls="page-entries">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="4" width="18" height="5" rx="1.5"/><rect x="3" y="10.5" width="18" height="5" rx="1.5"/><rect x="3" y="17" width="18" height="3.5" rx="1.5"/>
           </svg>
-          <span data-i18n="navEntries">条目管理</span>
+          <span data-i18n="navEntries">項目管理</span>
           <span id="tab-entries-badge" class="nav-badge hidden">-</span>
         </button>
       </nav>
 
       <div class="top-actions">
-        <button id="btn-refresh" class="icon-btn" type="button" title="Refresh" aria-label="Refresh">
+        <button id="btn-refresh" class="icon-btn" type="button" title="重新整理" aria-label="重新整理">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
           </svg>
@@ -75,8 +62,8 @@
         <div id="top-loader" class="top-loader hidden" aria-hidden="true"><div class="top-loader-bar"></div></div>
         <div class="status-main">
           <span id="status-dot" class="dot warn"></span>
-          <span id="status-headline" class="status-title" data-i18n="reading">正在读取状态…</span>
-          <span id="status-sync-lbl" class="sync-lbl hidden" data-i18n="deepChecking">校验双槽位…</span>
+          <span id="status-headline" class="status-title" data-i18n="reading">正在讀取狀態…</span>
+          <span id="status-sync-lbl" class="sync-lbl hidden" data-i18n="deepChecking">正在背景檢查 OTA 更新與資料完整性…</span>
         </div>
         <div class="chips" id="status-chips">
           <span class="chip" id="chip-slot">-</span>
@@ -89,22 +76,89 @@
       <section class="card" id="sec-boot">
         <div class="sec-head">
           <div>
-            <h2 data-i18n="bootTitle">默认启动条目</h2>
-            <p class="sec-sub" data-i18n="bootSub">选择下次开机的默认启动项</p>
+            <h2 data-i18n="bootTitle">預設開機項目</h2>
+            <p class="sec-sub" data-i18n="bootSub">選擇下次開機時要啟動的項目</p>
           </div>
-          <button id="btn-goto-entries" class="text-btn" type="button" data-i18n="gotoEntries">管理条目 ›</button>
+          <button id="btn-goto-entries" class="text-btn" type="button" data-i18n="gotoEntries">管理項目 ›</button>
         </div>
         <div id="mode-grid" class="mode-grid" role="radiogroup"></div>
         <div id="boot-vol-hint" class="boot-hint hidden" role="note">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
           </svg>
-          <span data-i18n="bootVolHint">开机logo出现后按任意音量键可进入多系统选单</span>
+          <span data-i18n="bootVolHint">出現開機標誌後，按任一音量鍵即可開啟多系統選單</span>
+        </div>
+        <div id="boot-theme-row" class="boot-opt-row hidden" role="group" aria-labelledby="boot-theme-title" aria-describedby="boot-theme-desc">
+          <div class="boot-opt-copy">
+            <strong id="boot-theme-title" data-i18n="bootThemeTitle">開機主題</strong>
+            <span id="boot-theme-desc"></span>
+          </div>
+          <div class="theme-options">
+            <button type="button" class="theme-option" data-theme="refind">
+              <svg class="theme-preview" viewBox="0 0 132 72" aria-hidden="true">
+                <g fill="#000" transform="translate(49 29) scale(1.1)">
+                  <path d="M-7-4a7 6 0 0 1 14 0Z"/>
+                  <path d="m-5-12 2 4m8-4-2 4" stroke="#000" stroke-linecap="round"/>
+                  <circle cx="-3.3" cy="-7" r=".8" fill="#fafafa"/>
+                  <circle cx="3.3" cy="-7" r=".8" fill="#fafafa"/>
+                  <path d="M-7-3H7V6Q7 8 5 8H-5Q-7 8-7 6Z"/>
+                  <path d="M-9.5-1.5v6m19-6v6M-3 7v4m6-4v4" stroke="#000" stroke-width="3.2" stroke-linecap="round"/>
+                </g>
+                <path fill="#000" d="M45.5 50 49 46.5 52.5 50Z"/>
+                <path fill="#000" transform="translate(83 29) rotate(45) scale(1.1)" d="M-9-9h8.5v8.5H-9zm9.5 0H9v8.5H.5ZM-9 .5h8.5V9H-9zm9.5 0H9V9H.5Z"/>
+                <circle cx="66" cy="59" r="3.2" fill="none" stroke="#000" stroke-width=".8" stroke-dasharray="15 6" transform="rotate(-90 66 59)"/>
+              </svg>
+              <span class="theme-label" data-i18n="bootThemeLight">淺色主題</span>
+            </button>
+            <button type="button" class="theme-option" data-theme="dark">
+              <svg class="theme-preview" viewBox="0 0 132 72" aria-hidden="true">
+                <rect x="25" y="14" width="38" height="38" rx="4" stroke="#41dc98" fill="#183238"/>
+                <rect x="69" y="16" width="38" height="37" rx="4" stroke="#26344d" fill="#111a2b"/>
+                <g transform="translate(44 30)">
+                  <rect x="-8" y="-8" width="16" height="16" rx="4" fill="#193e43" stroke="#54d998" stroke-width=".7"/>
+                  <path d="M-5 2a5 5 0 0 1 10 0Z" fill="#51e399"/>
+                  <path d="m-3.5-5 2 3m5-3-2 3" stroke="#51e399" stroke-width="1" stroke-linecap="round"/>
+                  <circle cx="-2" cy="0" r=".6" fill="#183238"/><circle cx="2" cy="0" r=".6" fill="#183238"/>
+                </g>
+                <rect x="80" y="24" width="16" height="16" rx="4" fill="#172237" stroke="#2b3a55" stroke-width=".7"/>
+                <path d="M83.5 27.5h4v4h-4zm5 0h4v4h-4zm-5 5h4v4h-4zm5 0h4v4h-4z" fill="#6bbde9"/>
+                <rect x="37" y="41" width="14" height="1.7" rx=".85" fill="#d8e6ed"/>
+                <rect x="80" y="43" width="16" height="1.7" rx=".85" fill="#9cadc9"/>
+                <rect x="37" y="60" width="58" height="1.4" rx=".7" fill="#3ddc84"/>
+              </svg>
+              <span class="theme-label" data-i18n="bootThemeDark">深色主題</span>
+            </button>
+          </div>
+        </div>
+        <div id="boot-timeout-row" class="boot-opt-row hidden" role="group" aria-labelledby="boot-timeout-title" aria-describedby="boot-timeout-desc">
+          <div class="boot-opt-copy">
+            <strong id="boot-timeout-title" data-i18n="bootTimeoutTitle">自動開機倒數計時</strong>
+            <span id="boot-timeout-desc"></span>
+          </div>
+          <div id="boot-timeout-options" class="timeout-controls">
+            <button type="button" class="ichip" data-seconds="3"></button>
+            <button type="button" class="ichip" data-seconds="5"></button>
+            <button type="button" class="ichip" data-seconds="10"></button>
+            <button type="button" class="ichip" data-seconds="30"></button>
+            <button type="button" class="ichip" id="boot-timeout-custom" aria-controls="boot-timeout-form">
+              <span id="boot-timeout-label"></span>
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m16 4 4 4M3 21l5-1L21 7a2 2 0 0 0-4-4L4 16Z"/>
+              </svg>
+            </button>
+          </div>
+          <form id="boot-timeout-form" class="timeout-controls hidden" novalidate>
+            <input id="boot-timeout-input" class="text-input" type="number" inputmode="numeric" min="1" max="60" step="1" required autocomplete="off" aria-labelledby="boot-timeout-title boot-timeout-range" aria-describedby="boot-timeout-error">
+            <span id="boot-timeout-range" data-i18n="bootTimeoutRange">1–60 秒</span>
+            <button id="boot-timeout-cancel" class="btn ghost sm" type="button" data-i18n="cancel">取消</button>
+            <button class="btn primary sm" type="submit" data-i18n="bootTimeoutApply">套用</button>
+          </form>
+          <span id="boot-timeout-error" class="form-hint err hidden" role="alert" data-i18n="bootTimeoutInvalid">請輸入 1 到 60 之間的整數</span>
         </div>
         <label id="boot-usb-chg-row" class="boot-opt-row hidden" for="chk-usb-charger">
           <div class="boot-opt-copy">
-            <strong data-i18n="usbChargerTitle">关机插电自动进入充电模式</strong>
-            <span id="usb-charger-desc" data-i18n="usbChargerDesc">其他系统关机或拔线关机后插电，直接进入原厂充电界面（长按电源键正常开机）</span>
+            <strong data-i18n="usbChargerTitle">關機時接上電源自動進入充電模式</strong>
+            <span id="usb-charger-desc" data-i18n="usbChargerDesc">從其他系統關機或拔線關機後，接上電源會直接顯示原廠充電畫面。長按電源鍵即可正常開機。</span>
           </div>
           <span class="pill-switch">
             <input id="chk-usb-charger" type="checkbox">
@@ -112,8 +166,8 @@
           </span>
         </label>
         <div class="action-bar" id="boot-action-bar">
-          <button id="btn-save" class="btn ghost" type="button" data-i18n="saveOnly">保存</button>
-          <button id="btn-reboot" class="btn primary" type="button" data-i18n="saveReboot">保存并重启</button>
+          <button id="btn-save" class="btn ghost" type="button" data-i18n="saveOnly">儲存</button>
+          <button id="btn-reboot" class="btn primary" type="button" data-i18n="saveReboot">儲存並重新啟動</button>
         </div>
       </section>
     </div>
@@ -126,7 +180,7 @@
       <section class="card cap-card" id="sec-capacity">
         <div id="top-loader-entries" class="top-loader hidden" aria-hidden="true"><div class="top-loader-bar"></div></div>
         <div class="cap-card-head">
-          <span class="cap-card-title" data-i18n="bootCapLbl">BOOT 分区空间 (96 MB)</span>
+          <span class="cap-card-title" data-i18n="bootCapLbl">BOOT 分割區空間（96 MB）</span>
           <div class="cap-chips">
             <span class="chip" id="cap-slot">-</span>
             <span class="chip" id="cap-count">-</span>
@@ -146,8 +200,8 @@
       <section class="card" id="sec-entries">
         <div class="sec-head">
           <div>
-            <h2 data-i18n="entriesTitle">系统条目与 UEFI 管理</h2>
-            <p class="sec-sub" id="entries-sub" data-i18n="entriesSub">增删条目、瞬时显示/隐藏、统一升级任意 UEFI / AuxOS</p>
+            <h2 data-i18n="entriesTitle">系統項目與 UEFI 管理</h2>
+            <p class="sec-sub" id="entries-sub" data-i18n="entriesSub">新增、移除或隱藏開機項目，也可更新 UEFI 或 AuxOS。</p>
           </div>
           <button id="btn-add-entry" class="btn soft sm" type="button" data-i18n="addEntryBtn">+ 新增</button>
         </div>
@@ -158,8 +212,8 @@
       <section class="card danger-card hidden" id="sec-restore">
         <button id="btn-restore" class="danger-row" type="button">
           <div>
-            <strong data-i18n="restoreBtn">还原原厂 BOOT</strong>
-            <span data-i18n="restoreDesc">恢复未修改的官方启动引导</span>
+            <strong data-i18n="restoreBtn">還原原廠 BOOT</strong>
+            <span data-i18n="restoreDesc">移除多系統引導，還原原廠映像檔</span>
           </div>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="9 18 15 12 9 6"/>
@@ -173,29 +227,29 @@
   <div id="add-modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-sheet">
       <div class="sheet-head">
-        <h3 data-i18n="addModalTitle">新增 OS / UEFI 条目</h3>
-        <button id="add-close" class="icon-btn sm" type="button" aria-label="Close">×</button>
+        <h3 data-i18n="addModalTitle">新增系統或 UEFI 項目</h3>
+        <button id="add-close" class="icon-btn sm" type="button" aria-label="關閉">×</button>
       </div>
 
       <div class="custom-block">
-        <span class="muted-lbl" data-i18n="customUefiLbl">导入 UEFI / 系统镜像</span>
-        <p class="hint-sm" data-i18n="customUefiHint">自动识别 .uefi / SunUEFI 合体或 Fastboot 镜像 / AuxiliaryOS .img / 自带 BootShim 的 UEFI 镜像（含 ANDROID! 封装）</p>
-        <button id="btn-pick-new" class="btn soft full" type="button" data-i18n="pickFileBtn">从存储选择文件…</button>
+        <span class="muted-lbl" data-i18n="customUefiLbl">匯入 UEFI 或系統映像檔</span>
+        <p class="hint-sm" data-i18n="customUefiHint">自動辨識 .uefi、SunUEFI 整合式或 Fastboot 映像檔、AuxiliaryOS .img，以及含 BootShim 的 UEFI 映像檔（含 ANDROID! 封裝）。</p>
+        <button id="btn-pick-new" class="btn soft full" type="button" data-i18n="pickFileBtn">從裝置選取檔案…</button>
 
         <div id="add-staged" class="aux-staged hidden">
           <div class="staged-head">
             <strong id="add-staged-name"></strong>
-            <button id="add-staged-clear" class="clear-btn" type="button" aria-label="Clear">×</button>
+            <button id="add-staged-clear" class="clear-btn" type="button" aria-label="清除選取項目">×</button>
           </div>
           <p id="add-staged-result" class="staged-result"></p>
           <div id="add-form" class="staged-controls hidden">
             <div class="form-row">
-              <label class="form-lbl" for="inp-entry-name" data-i18n="entryNameLbl">卡片名称 (最多15字符)</label>
+              <label class="form-lbl" for="inp-entry-name" data-i18n="entryNameLbl">項目名稱（最多 15 個字元）</label>
               <input id="inp-entry-name" class="text-input" type="text" maxlength="15" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="UEFI SHELL">
-              <span id="add-name-hint" class="form-hint" data-i18n="entryNameHint">仅支持 1~15 位英文、数字、空格及 - _ . +</span>
+              <span id="add-name-hint" class="form-hint" data-i18n="entryNameHint">請輸入 1 至 15 個字元，可使用英文字母、數字、空格及 - _ . +</span>
             </div>
             <div class="form-row">
-              <span class="form-lbl" data-i18n="entryIconLbl">图标样式</span>
+              <span class="form-lbl" data-i18n="entryIconLbl">圖示樣式</span>
               <div class="icon-choices" id="icon-choices">
                 <button class="ichip" type="button" data-icon="uefi">UEFI</button>
                 <button class="ichip" type="button" data-icon="windows">Windows</button>
@@ -206,13 +260,13 @@
             <div class="form-row hidden" id="add-row-dw">
               <label class="switch-row">
                 <input id="add-chk-dw" type="checkbox" checked>
-                <span data-i18n="directWinOpt">自动启动 Windows</span>
+                <span data-i18n="directWinOpt">自動啟動 Windows</span>
               </label>
-              <label class="form-lbl" for="add-dw-seconds" data-i18n="directWinSeconds">AuxiliaryOS 菜单显示秒数</label>
+              <label class="form-lbl" for="add-dw-seconds" data-i18n="directWinSeconds">AuxiliaryOS 選單顯示秒數</label>
               <input id="add-dw-seconds" class="text-input" type="number" inputmode="numeric" min="0" max="60" step="1" value="3">
-              <span class="form-hint" data-i18n="directWinHint">0 秒隐藏菜单。关闭直启后保留 AuxiliaryOS 原有菜单。</span>
+              <span class="form-hint" data-i18n="directWinHint">設為 0 秒可隱藏 AuxiliaryOS 選單。關閉直接啟動功能後會保留原有選單。</span>
             </div>
-            <button id="btn-confirm-add" class="btn primary full" type="button" data-i18n="confirmAddBtn">写入并添加到 BOOT</button>
+            <button id="btn-confirm-add" class="btn primary full" type="button" data-i18n="confirmAddBtn">新增並寫入 BOOT</button>
           </div>
         </div>
       </div>
@@ -223,8 +277,8 @@
   <div id="upgrade-modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-sheet">
       <div class="sheet-head">
-        <h3 id="upg-title">升级条目</h3>
-        <button id="upg-close" class="icon-btn sm" type="button" aria-label="Close">×</button>
+        <h3 id="upg-title">升級項目</h3>
+        <button id="upg-close" class="icon-btn sm" type="button" aria-label="關閉">×</button>
       </div>
       <p class="hint-sm" id="upg-hint"></p>
       <div id="upg-staged" class="aux-staged">
@@ -236,13 +290,13 @@
           <div class="form-row hidden" id="upg-row-dw">
             <label class="switch-row">
               <input id="upg-chk-dw" type="checkbox" checked>
-              <span data-i18n="directWinOpt">自动启动 Windows</span>
+              <span data-i18n="directWinOpt">自動啟動 Windows</span>
             </label>
-            <label class="form-lbl" for="upg-dw-seconds" data-i18n="directWinSeconds">AuxiliaryOS 菜单显示秒数</label>
+            <label class="form-lbl" for="upg-dw-seconds" data-i18n="directWinSeconds">AuxiliaryOS 選單顯示秒數</label>
             <input id="upg-dw-seconds" class="text-input" type="number" inputmode="numeric" min="0" max="60" step="1" value="3">
-            <span class="form-hint" data-i18n="directWinHint">0 秒隐藏菜单。关闭直启后保留 AuxiliaryOS 原有菜单。</span>
+            <span class="form-hint" data-i18n="directWinHint">設為 0 秒可隱藏 AuxiliaryOS 選單。關閉直接啟動功能後會保留原有選單。</span>
           </div>
-          <button id="btn-confirm-upg" class="btn primary full" type="button" data-i18n="applyUpgBtn">应用升级</button>
+          <button id="btn-confirm-upg" class="btn primary full" type="button" data-i18n="applyUpgBtn">套用更新</button>
         </div>
       </div>
     </div>
@@ -252,13 +306,13 @@
   <div id="picker-modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-sheet">
       <div class="sheet-head">
-        <h3 id="picker-title" data-i18n="pickerTitle">选择 UEFI / 系统镜像</h3>
-        <button id="picker-close" class="icon-btn sm" type="button" aria-label="Close">×</button>
+        <h3 id="picker-title" data-i18n="pickerTitle">選取 UEFI 或系統映像檔</h3>
+        <button id="picker-close" class="icon-btn sm" type="button" aria-label="關閉">×</button>
       </div>
       <div class="quick-paths">
-        <button class="qchip" type="button" data-dir="/sdcard/Download" data-i18n="dirDownload">Download</button>
+        <button class="qchip" type="button" data-dir="/sdcard/Download" data-i18n="dirDownload">下載</button>
         <button class="qchip" type="button" data-dir="/sdcard/Download/PianoMultiBoot">PianoMultiBoot</button>
-        <button class="qchip" type="button" data-dir="/sdcard" data-i18n="dirInternal">内部存储</button>
+        <button class="qchip" type="button" data-dir="/sdcard" data-i18n="dirInternal">內部儲存空間</button>
       </div>
       <div id="picker-path" class="picker-path">/sdcard/Download</div>
       <div id="picker-list" class="picker-list"></div>
@@ -271,14 +325,14 @@
       <div class="prog-head">
         <div class="prog-title-wrap">
           <span id="prog-spinner" class="prog-spinner"></span>
-          <h3 id="prog-title">正在处理…</h3>
+          <h3 id="prog-title">正在處理…</h3>
         </div>
         <span id="prog-pct" class="prog-pct">0%</span>
       </div>
       <div class="prog-track"><div id="prog-bar" class="prog-bar"></div></div>
       <p id="prog-step" class="prog-step">正在初始化…</p>
       <div id="prog-log" class="prog-log" role="log" aria-live="polite"></div>
-      <button id="prog-close" class="btn primary full" type="button" disabled>处理中，请勿断电…</button>
+      <button id="prog-close" class="btn primary full" type="button" disabled>處理中，請勿斷電…</button>
     </div>
   </div>
 
@@ -289,7 +343,7 @@
       <p id="modal-body"></p>
       <div class="action-bar">
         <button id="modal-cancel" class="btn ghost" type="button" data-i18n="cancel">取消</button>
-        <button id="modal-confirm" class="btn primary" type="button" data-i18n="confirm">确认</button>
+        <button id="modal-confirm" class="btn primary" type="button" data-i18n="confirm">確認</button>
       </div>
     </div>
   </div>

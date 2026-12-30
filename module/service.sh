@@ -18,21 +18,21 @@ STATE_DIR=/data/adb/piano-multiboot
   ota_state=$(printf '%s' "$status" | sed -n 's/.*"ota_state":"\([^"]*\)".*/\1/p')
   case "$ota_state" in
     post_reboot_ota)
-      cmd notification post -S bigtext -t "Piano 多系统引导" piano_multiboot_ota \
-        "检测到 HyperOS 已通过 OTA 重启更新为原厂 BOOT，打开模块 WebUI 即可一键恢复多系统引导。" \
+      cmd notification post -S bigtext -t "Piano 多系統引導" piano_multiboot_ota \
+        "HyperOS 完成 OTA 更新並重新啟動後，已改用原廠 BOOT。開啟模組的 WebUI 即可恢復多系統引導。" \
         >/dev/null 2>&1 || true
       ;;
     pre_reboot_ota)
-      cmd notification post -S bigtext -t "Piano 多系统引导" piano_multiboot_ota \
-        "检测到 HyperOS OTA 已写入非活动槽位等待重启，可在重启前打开模块 WebUI 一键预装多系统引导。" \
+      cmd notification post -S bigtext -t "Piano 多系統引導" piano_multiboot_ota \
+        "HyperOS 已將 OTA 更新寫入備用槽位，正等待重新啟動。可在重新啟動前開啟模組的 WebUI，預先安裝多系統引導。" \
         >/dev/null 2>&1 || true
       ;;
     *)
       if printf '%s' "$status" | grep -q '"wrapped":true' &&
          { printf '%s' "$status" | grep -q '"same_selector":false' ||
            printf '%s' "$status" | grep -q '"same_pogo":false'; }; then
-        cmd notification post -S bigtext -t "Piano 多系统引导" piano_multiboot_core \
-          "检测到当前槽位引导组件与模块不一致，打开模块 WebUI 可查看或一键同步。" \
+        cmd notification post -S bigtext -t "Piano 多系統引導" piano_multiboot_core \
+          "目前槽位的引導元件與模組不一致。可開啟模組的 WebUI 查看詳情或同步引導元件。" \
           >/dev/null 2>&1 || true
       fi
       ;;
