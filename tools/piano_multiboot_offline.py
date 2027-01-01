@@ -1793,7 +1793,7 @@ def _pack_multiv2_meta(
     for i, le in enumerate(entries):
         off = 256 + (i + 1) * ENTRY_SIZE
         base = entry_offs[i]
-        eflags = EF_PRESENT | (le.hdr.entry_flags & EF_ZERO_X0)
+        eflags = EF_PRESENT | (le.hdr.entry_flags & (EF_HIDDEN | EF_ZERO_X0))
         struct.pack_into("<6I", meta, off, i + 1, le.hdr.kind, eflags, le.icon, le.accent & 0xFFFFFF, 0)
         nb = le.name.encode("ascii")[:15]
         meta[off + 24 : off + 24 + len(nb)] = nb
@@ -2447,14 +2447,30 @@ def cmd_install(args: argparse.Namespace) -> int:
         def_idx = 0
         boot_to = prev_to
     new_ids = {entry.name.lower(): i for i, entry in enumerate(loaded, start=1)}
+    old_matched: Dict[int, int] = {}
+    claimed_new: set = set()
     for old_id, entry in enumerate(previous_entries, start=1):
         new_id = new_ids.get(entry.name.lower())
-        if new_id is None:
-            hits = [i for i, ne in enumerate(loaded, start=1) if ne.hdr.payload_sha == entry.hdr.payload_sha]
-            if len(hits) == 1:
-                new_id = hits[0]
-        if new_id is None:
+        if new_id is not None and new_id not in claimed_new:
+            old_matched[old_id] = new_id
+            claimed_new.add(new_id)
+    for old_id, entry in enumerate(previous_entries, start=1):
+        if old_id in old_matched:
             continue
+        old_hits = [
+            oid for oid, oe in enumerate(previous_entries, start=1)
+            if oid not in old_matched and oe.hdr.payload_sha == entry.hdr.payload_sha
+        ]
+        if len(old_hits) != 1:
+            continue
+        hits = [
+            i for i, ne in enumerate(loaded, start=1)
+            if i not in claimed_new and ne.hdr.payload_sha == entry.hdr.payload_sha
+        ]
+        if len(hits) == 1:
+            old_matched[old_id] = hits[0]
+            claimed_new.add(hits[0])
+    for old_id, new_id in old_matched.items():
         if prev_def == old_id:
             def_idx = new_id
             boot_to = prev_to
@@ -2570,7 +2586,7 @@ def cmd_remove(args: argparse.Namespace) -> int:
         new_i = old_i - 1 if old_i > rem_eid else old_i
         if prev_h & (1 << old_i):
             new_h |= (1 << new_i)
-    if new_def > 0 and (new_h & (1 << new_def)):
+    if new_def > 0 and ((new_h & (1 << new_def)) or (entries[new_def - 1].hdr.entry_flags & EF_HIDDEN)):
         new_def, new_to = 0, BOOT_TIMEOUT_DEFAULT_SEC
     new_t, new_f = normalize_boot_request(new_def, new_to, prev_f)
 
@@ -2621,6 +2637,10 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
             windows_menu_seconds=args.windows_menu_seconds,
         )
     entries[idx] = new_le
+    prev_def = request_default_entry(prev_t, 1 + len(entries))
+    prev_to = request_timeout_sec(prev_t, prev_f)
+    if prev_def > 0 and ((prev_h & (1 << prev_def)) or (entries[prev_def - 1].hdr.entry_flags & EF_HIDDEN)):
+        prev_t, prev_f = normalize_boot_request(0, BOOT_TIMEOUT_DEFAULT_SEC, prev_f & REQ_FLAG_USB_CHARGER)
     core = load_selector_core_from_dir(pdir) if (pdir and args.update_selector) else embedded_core
     core = apply_payload_pogo(core, pdir)
     packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=prev_t, init_hidden=prev_h, init_flags=prev_f)
@@ -2710,7 +2730,7 @@ def cmd_switch(args: argparse.Namespace) -> int:
     valid_hmask = ((1 << meta.entry_count) - 1) & ~1
     hmask &= valid_hmask
     def_is_hidden = def_idx > 0 and (
-        bool(hmask & (1 << def_idx)) or bool(entries[def_idx - 1].hdr.entry_flags & EF_HIDDEN)
+        bool(hmask & (1 << def_idx)) or bool(meta.entries[def_idx].flags & EF_HIDDEN)
     )
     if def_is_hidden:
         if args.target is not None and not args.hide and args.hidden_mask is None:

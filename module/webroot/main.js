@@ -599,16 +599,21 @@ function getSavedBootTimeout(st) {
   return Number(st.target || 0) === 0 ? 5 : 0;
 }
 
+let bootDraftDirty = false;
+
 function syncBootDraftFromStatus(st) {
+  bootDraftDirty = false;
   if (!st || !st.wrapped) {
     selectedTarget = 'entry:0';
     selectedTimeout = 5;
     timeoutInputValid = true;
-    return;
+  } else {
+    selectedTarget = 'entry:' + getSavedDefaultEntryId(st);
+    selectedTimeout = getSavedBootTimeout(st);
+    timeoutInputValid = true;
   }
-  selectedTarget = 'entry:' + getSavedDefaultEntryId(st);
-  selectedTimeout = getSavedBootTimeout(st);
-  timeoutInputValid = true;
+  const timeoutInp = $('inp-boot-timeout');
+  if (timeoutInp) timeoutInp.value = String(selectedTimeout);
 }
 
 function needsUpdatedSelectorForBoot(targetKey, timeoutSec) {
@@ -731,6 +736,7 @@ function renderBootModes(st) {
     btn.addEventListener('click', () => {
       if (btn.disabled) return;
       selectedTarget = targetKey;
+      bootDraftDirty = true;
       renderState();
     });
     return btn;
@@ -741,7 +747,7 @@ function renderBootModes(st) {
   /* Sync Boot Menu Timeout Controls */
   if (timeoutInp) {
     timeoutInp.disabled = disabled;
-    if (document.activeElement !== timeoutInp) {
+    if (timeoutInputValid && document.activeElement !== timeoutInp) {
       timeoutInp.value = String(selectedTimeout);
     }
     timeoutInp.classList.toggle('invalid', !timeoutInputValid);
@@ -1270,6 +1276,10 @@ function applyHeavyDelta(res, action) {
   if (Array.isArray(res.config_entries)) curStatus.config_entries = res.config_entries;
   if (res.staged_only) return true;
   if (action === 'install-inactive' || action === 'restore-inactive') return false;
+  /* Active-slot heavy BOOT mutation resets on-disk request sequence even when generation
+   * is unchanged (e.g. pogo-only update); invalidate any pre-existing in-flight refresh(). */
+  refreshSeq++;
+  deepLoading = false;
   if (res.operation === 'restore' || action === 'restore') {
     curStatus.wrapped = false;
     curStatus.partial = false;
@@ -1290,11 +1300,13 @@ function applyHeavyDelta(res, action) {
     curStatus.boot_free_bytes = 0;
     curStatus.ota_state = 'not_installed';
     curStatus.generation = '';
+    curStatus.sequence = 0;
     syncBootDraftFromStatus(curStatus);
     return true;
   }
   if (res.wrapped) {
     if (typeof res.generation === 'string' && res.generation) curStatus.generation = res.generation;
+    curStatus.sequence = (typeof res.sequence === 'number') ? res.sequence : 0;
     curStatus.wrapped = true;
     curStatus.partial = false;
     curStatus.foreign_wrapper = false;
@@ -1532,6 +1544,7 @@ function directOptions(prefix) {
 }
 
 function resetAddForm() {
+  addInspectSeq++;
   addFile = null;
   $('add-staged').className = 'aux-staged hidden';
   $('add-form').classList.add('hidden');
@@ -1825,6 +1838,9 @@ async function refresh(useFastFirst = true) {
       st.boot_timeout_sec = curStatus.boot_timeout_sec;
       st.hidden_mask = curStatus.hidden_mask;
       st.usb_charger_mode = curStatus.usb_charger_mode;
+      if (st.other_wrapped && st.ota_state === 'pre_reboot_ota_patched') {
+        st.ota_state = 'pre_reboot_ota_stale';
+      }
       if (Array.isArray(st.entries)) {
         const hm = Number(st.hidden_mask || 0);
         st.entries.forEach((e) => {
@@ -1833,7 +1849,7 @@ async function refresh(useFastFirst = true) {
       }
     }
     curStatus = st;
-    if (st.wrapped) {
+    if (st.wrapped && (!useFastFirst || !bootDraftDirty)) {
       syncBootDraftFromStatus(st);
     }
   } catch (e) {
@@ -1913,6 +1929,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!Number.isInteger(sec) || sec < 0 || sec > 60) return;
       selectedTimeout = sec;
       timeoutInputValid = true;
+      bootDraftDirty = true;
       const inp = $('inp-boot-timeout');
       if (inp) inp.value = String(sec);
       renderState();
@@ -1920,6 +1937,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   $('inp-boot-timeout').addEventListener('input', (ev) => {
+    bootDraftDirty = true;
     const raw = String(ev.target.value || '').trim();
     if (/^\d+$/.test(raw)) {
       const n = Number(raw);
@@ -1981,7 +1999,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('btn-ota-action').addEventListener('click', () => { if (pendingOtaFn) pendingOtaFn(); });
   $('btn-ota-restore').addEventListener('click', () => {
     const slot = (curStatus && curStatus.other_slot) || '';
-    openConfirm(fmt('otaRestoreTitle', { slot }), t('otaRestoreBody'), async () => {
+    openConfirm(fmt('otaRestoreTitle', { slot }), fmt('otaRestoreBody', { slot }), async () => {
       await runBootOp({
         title: t('progOpRestore'),
         okMsg: fmt('otaRestoreOk', { slot }),

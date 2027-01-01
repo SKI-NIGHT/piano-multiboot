@@ -1358,13 +1358,19 @@ static uint32_t PowerHoldFadeAlpha(uint64_t Elap, uint64_t FadeTicks) {
 
 int PianoEarlyConfirmPowerHold(const void *Fdt, uint64_t SelectorStart, uint64_t SelectorBytes,
                                const uint8_t *PogoFwLz4, size_t PogoFwLz4Bytes,
-                               PIANO_EARLY_POGO *PogoOut, PIANO_EARLY_MMU_STATE *MmuOut) {
+                               PIANO_EARLY_POGO *PogoOut, PIANO_EARLY_MMU_STATE *MmuOut,
+                               const PIANO_EARLY_KEYS *PreinitKeys) {
 #if defined(__aarch64__) && !defined(PIANO_HOST_FRAME_PTR)
   if (PogoOut) memset(PogoOut, 0, sizeof(*PogoOut));
   if (MmuOut) memset(MmuOut, 0, sizeof(*MmuOut));
+  if (!CanDraw(Fdt)) return 0;
   PIANO_EARLY_KEYS Keys;
   uint8_t KeyBits = 0;
-  if (!PianoEarlyKeysStart(Fdt, &Keys)) return 0;
+  if (PreinitKeys) {
+    Keys = *PreinitKeys;
+  } else if (!PianoEarlyKeysStart(Fdt, &Keys)) {
+    return 0;
+  }
   if (!PianoEarlyKeysSample(&Keys, &KeyBits) && !PianoEarlyKeysSample(&Keys, &KeyBits)) return 0;
   /* Strict single-key guard: only Power held, neither Vol+ nor Vol- pressed */
   if (KeyBits != PIANO_EARLY_KEY_POWER) return 0;
@@ -1480,7 +1486,7 @@ int PianoEarlyConfirmPowerHold(const void *Fdt, uint64_t SelectorStart, uint64_t
   return Confirmed;
 #else
   (void)Fdt; (void)SelectorStart; (void)SelectorBytes;
-  (void)PogoFwLz4; (void)PogoFwLz4Bytes; (void)PogoOut; (void)MmuOut;
+  (void)PogoFwLz4; (void)PogoFwLz4Bytes; (void)PogoOut; (void)MmuOut; (void)PreinitKeys;
   return 0;
 #endif
 }
@@ -1514,17 +1520,21 @@ unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
                           uint64_t SelectorStart, uint64_t SelectorBytes,
                           const uint8_t *PogoFwLz4, size_t PogoFwLz4Bytes,
                           PIANO_EARLY_POGO *PreinitPogo,
-                          PIANO_EARLY_MMU_STATE *PreinitMmu) {
+                          PIANO_EARLY_MMU_STATE *PreinitMmu,
+                          const PIANO_EARLY_KEYS *PreinitKeys) {
   ConfigureLayoutFromMeta(Meta, HiddenMask);
   unsigned ActiveSlot = EntryIdxToSlot(DefaultEntryIdx);
   unsigned NormalizedDefault = SlotToEntryIdx(ActiveSlot);
 #if defined(__aarch64__) && !defined(PIANO_HOST_FRAME_PTR)
-  if (!CanDraw(Fdt)) {
+  int HaveLiveMmu = (PreinitMmu && PreinitMmu->Enabled) ? 1 : 0;
+  if (!HaveLiveMmu && !CanDraw(Fdt)) {
     if (PreinitPogo && PreinitPogo->RailsOn) PianoEarlyPogoStop(PreinitPogo);
-    if (PreinitMmu && PreinitMmu->Enabled) {
-      PianoEarlyMmuDisable(PreinitMmu, SelectorStart, SelectorBytes, PIANO_UI_CLEAN_START, PIANO_UI_CLEAN_BYTES);
-      PreinitMmu->Enabled = 0;
-    }
+    return NormalizedDefault;
+  }
+  if (HaveLiveMmu && !PianoEarlySplashAllowed(Fdt)) {
+    if (PreinitPogo && PreinitPogo->RailsOn) PianoEarlyPogoStop(PreinitPogo);
+    PianoEarlyMmuDisable(PreinitMmu, SelectorStart, SelectorBytes, PIANO_UI_CLEAN_START, PIANO_UI_CLEAN_BYTES);
+    PreinitMmu->Enabled = 0;
     return NormalizedDefault;
   }
   uint64_t Freq = PianoEarlyFrequency();
@@ -1552,10 +1562,17 @@ unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
 
   /* 2. Initialize physical keys (SPMI) & reuse or start WN8030 bring-up BEFORE sprite baking */
   PIANO_EARLY_KEYS Keys;
-  uint8_t Stable = 0, Candidate = 0, NowKey = 0;
-  int HaveKeys = PianoEarlyKeysStart(Fdt, &Keys);
+  uint8_t Stable = StartPaused ? PIANO_EARLY_KEY_POWER : 0;
+  uint8_t Candidate = Stable, NowKey = 0;
+  int HaveKeys = 0;
+  if (PreinitKeys) {
+    Keys = *PreinitKeys;
+    HaveKeys = 1;
+  } else if (PianoEarlyKeysStart(Fdt, &Keys) || PianoEarlyKeysStart(Fdt, &Keys)) {
+    HaveKeys = 1;
+  }
   if (HaveKeys && !PianoEarlyKeysSample(&Keys, &Stable) && !PianoEarlyKeysSample(&Keys, &Stable)) {
-    Stable = 0;
+    Stable = StartPaused ? PIANO_EARLY_KEY_POWER : 0;
   }
   Candidate = Stable;
 
@@ -1624,7 +1641,7 @@ unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
   }
 
   int LastKbdState = Pogo->State;
-  int Paused = StartPaused ? 1 : 0;
+  int Paused = (StartPaused && (HaveKeys || LastKbdState != PIANO_POGO_STATE_OFF)) ? 1 : 0;
   unsigned TimeoutSec = (TimeoutSecArg > 0U && TimeoutSecArg <= PIANO_BOOT_TIMEOUT_MAX_SEC)
                           ? TimeoutSecArg : BOOT_TIMEOUT_SEC;
   unsigned InteractTimeoutSec = (TimeoutSec < 3U) ? 3U : TimeoutSec;
@@ -1760,6 +1777,14 @@ unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
     if (PogoEv == PIANO_POGO_EV_NONE) PogoEv = PianoEarlyPogoPoll(Pogo, Now);
     if (Pogo->State != LastKbdState) {
       LastKbdState = Pogo->State;
+      if (Paused && !HaveKeys && LastKbdState == PIANO_POGO_STATE_OFF) {
+        Paused = 0;
+        TimeoutSpan = Freq * (uint64_t)TimeoutSec;
+        Deadline = Now + TimeoutSpan;
+        ShownSec = TimeoutSec;
+        DrawCountdownText(ActiveSlot, ShownSec, 0, 0, 1);
+        DrawProgressBar(SlotAccent(ActiveSlot), 1000U, 1);
+      }
       DrawStatusPill(LastKbdState, 1);
       DrawFooterHints(LastKbdState == PIANO_POGO_STATE_READY, HaveKeys && !KeysWarned, Paused, 1);
     }
@@ -1941,7 +1966,7 @@ unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
 #else
   (void)Fdt; (void)TimeoutSecArg; (void)StartPaused;
   (void)SelectorStart; (void)SelectorBytes; (void)PogoFwLz4; (void)PogoFwLz4Bytes;
-  (void)PreinitPogo; (void)PreinitMmu;
+  (void)PreinitPogo; (void)PreinitMmu; (void)PreinitKeys;
   return NormalizedDefault;
 #endif
 }

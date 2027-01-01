@@ -204,11 +204,9 @@ SECTIONS {{
     *(.text.fast_helpers)
     *(.text.push_merged)
     *(.text.fast_merge_map)
-    *(.text.compute_region_sig)
   }}
   . = {BLK_A_START:#x};
   .blk_a : {{
-    *(.text.compute_other_sig)
     *(.text.collect_sorted_spans)
     *(.text.fast_walk_memory_map)
   }}
@@ -220,6 +218,8 @@ SECTIONS {{
   }}
   . = {BLK_D_START:#x};
   .blk_d : {{
+    *(.text.compute_region_sig)
+    *(.text.compute_other_sig)
     *(.text.page_desc_exact .text.page_desc_exact.*)
     *(.text.fast_snapshot_arena .text.fast_snapshot_arena.*)
     *(.blk_d)
@@ -245,6 +245,7 @@ SECTIONS {{
                 "-Wextra",
                 "-Werror",
                 "-ffreestanding",
+                "-mno-outline-atomics",
                 "-fno-pic",
                 "-fno-pie",
                 "-fno-builtin",

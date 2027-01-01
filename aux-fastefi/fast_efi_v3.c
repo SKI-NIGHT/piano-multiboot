@@ -52,7 +52,7 @@ typedef struct {
     void *nanosic_client;
     const void *nanosic_id;
     uint32_t nanosic_busy;
-    uint32_t pad;
+    uint32_t nanosic_active;
 } v3_ctrl_state;
 
 typedef struct {
@@ -185,6 +185,7 @@ static size_t collect_sorted_spans(void *domain, arena_span *spans) {
     size_t nspans = 0;
     efi_arena_view pview;
     efi_arena_primary(domain, &pview);
+    if (pview.pages > (~0ULL >> 12)) return MAX_ARENAS + 1U;
     uint64_t pbase = mm_pinned_phys(pview.memory);
     uint64_t pend = pbase + ((uint64_t)pview.pages << 12);
     if (pend < pbase) return MAX_ARENAS + 1U;
@@ -193,6 +194,7 @@ static size_t collect_sorted_spans(void *domain, arena_span *spans) {
     for (klist *n = list_first(DOM_ARENAS(domain)); n; n = (klist *)n->next) {
         efi_arena_view eview;
         efi_arena_extra(domain, n, &eview);
+        if (eview.pages > (~0ULL >> 12)) return MAX_ARENAS + 1U;
         uint64_t ebase = mm_pinned_phys(eview.memory);
         uint64_t eend = ebase + ((uint64_t)eview.pages << 12);
         if (eend < ebase) return MAX_ARENAS + 1U;
@@ -507,15 +509,20 @@ static int nanosic_bg_worker(void *arg) {
         task_msleep(50);
     }
     __atomic_store_n(&v3_ctrl.nanosic_busy, 0U, __ATOMIC_RELEASE);
+    __atomic_sub_fetch(&v3_ctrl.nanosic_active, 1U, __ATOMIC_ACQ_REL);
     return 0;
 }
 
 __attribute__((section(".blk_c")))
 int async_nanosic_probe(void *client, const void *id) {
-    /* Atomically claim the single background slot; if already busy, run synchronously
-     * so we never clobber an active worker's client/id or prematurely clear nanosic_busy. */
-    if (__atomic_exchange_n(&v3_ctrl.nanosic_busy, 1U, __ATOMIC_ACQ_REL) != 0U)
-        return orig_nanosic_probe_tramp(client, id);
+    /* Track every active probe (background or synchronous fallback) so ExitBootServices
+     * never proceeds while any nanosic_probe invocation is still running. */
+    __atomic_add_fetch(&v3_ctrl.nanosic_active, 1U, __ATOMIC_ACQ_REL);
+    if (__atomic_exchange_n(&v3_ctrl.nanosic_busy, 1U, __ATOMIC_ACQ_REL) != 0U) {
+        int r = orig_nanosic_probe_tramp(client, id);
+        __atomic_sub_fetch(&v3_ctrl.nanosic_active, 1U, __ATOMIC_ACQ_REL);
+        return r;
+    }
     v3_ctrl.nanosic_client = client;
     v3_ctrl.nanosic_id = id;
     void *t = task_create_kernel("nanosic-bg", nanosic_bg_worker, NULL);
@@ -524,12 +531,14 @@ int async_nanosic_probe(void *client, const void *id) {
     /* Fallback to synchronous probe if thread spawn failed */
     int r = orig_nanosic_probe_tramp(client, id);
     __atomic_store_n(&v3_ctrl.nanosic_busy, 0U, __ATOMIC_RELEASE);
+    __atomic_sub_fetch(&v3_ctrl.nanosic_active, 1U, __ATOMIC_ACQ_REL);
     return r;
 }
 
 __attribute__((section(".blk_c")))
 uint64_t fast_boot_exit_guard(void *a, void *b, void *c) {
-    while (__atomic_load_n(&v3_ctrl.nanosic_busy, __ATOMIC_ACQUIRE) != 0U)
+    while (__atomic_load_n(&v3_ctrl.nanosic_active, __ATOMIC_ACQUIRE) != 0U ||
+           __atomic_load_n(&v3_ctrl.nanosic_busy, __ATOMIC_ACQUIRE) != 0U)
         task_msleep(10);
     return orig_efi_service_boot_exit(a, b, c);
 }

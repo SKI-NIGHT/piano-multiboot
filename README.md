@@ -69,11 +69,11 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| **`Piano-MultiBoot-Lite-v2.2.0.zip`** | 平板端模块包（在 KernelSU / SukiSU / Magisk 中刷入，不含第三方系统镜像）。 |
-| **`piano-multiboot-offline-pc-v2.2.0.zip`** | 电脑端离线工具包（给习惯用电脑打包 `boot.img` 的用户）。 |
+| **`Piano-MultiBoot-Lite-v2.2.1.zip`** | 平板端模块包（在 KernelSU / SukiSU / Magisk 中刷入，不含第三方系统镜像）。 |
+| **`piano-multiboot-offline-pc-v2.2.1.zip`** | 电脑端离线工具包（给习惯用电脑打包 `boot.img` 的用户）。 |
 
 **使用步骤：**
-1. 在 KernelSU / SukiSU / Magisk 里刷入 `Piano-MultiBoot-Lite-v2.2.0.zip` 后**重启一次平板**。
+1. 在 KernelSU / SukiSU / Magisk 里刷入 `Piano-MultiBoot-Lite-v2.2.1.zip` 后**重启一次平板**。
    - 新用户刷入模块时**不会修改原厂 `boot`**，可以放心先装好再看界面；
    - 已经用本模块装过多系统的老用户升级时，刷入过程会自动同步新版引导并保留所有系统，只需重启一次。
 2. 打开模块 **WebUI**：
@@ -83,11 +83,11 @@
    - **想恢复原厂**：在「系统管理」页点 **「还原原厂引导」**，或者直接卸载本模块。
 
 > [!NOTE]
-> 如果你以前刷过非常早期的测试版（v1.x 过渡格式），请先刷回同版本官方原厂 `boot`，再安装 `v2.2.0`。
+> 如果你以前刷过非常早期的测试版（v1.x 过渡格式），请先刷回同版本官方原厂 `boot`，再安装 `v2.2.1`。
 
 ### 方法二：电脑端离线打包 `boot.img`
 
-装有 Python 3.8+ 的 Windows / Linux / macOS 电脑都能直接运行（解压 `piano-multiboot-offline-pc-v2.2.0.zip` 后去掉示例里的 `tools/` 即可）：
+装有 Python 3.8+ 的 Windows / Linux / macOS 电脑都能直接运行（解压 `piano-multiboot-offline-pc-v2.2.1.zip` 后去掉示例里的 `tools/` 即可）：
 
 ```bash
 # 查看一份 boot.img 的当前状态

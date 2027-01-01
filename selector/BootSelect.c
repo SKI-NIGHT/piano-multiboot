@@ -530,13 +530,19 @@ int PianoBootSelectEntry(const PIANO_MULTI_META *M, const void *Fdt, uint64_t Ba
    * or unplugged Android shutdown), inject androidboot.mode = "charger" into initrd bootconfig
    * and hand off directly to Stock Android GKI so HyperOS runs native off-mode charging.
    * Bypassed if the user is holding ONLY the Power button to wake into the boot menu. */
+  PIANO_EARLY_KEYS EarlyKeys = { 0, 0 };
+  int HaveEarlyKeys = 0;
   int PowerOnlyHeld = 0;
 #if defined(__aarch64__) && defined(PIANO_EARLY_CHOOSER) && !defined(PIANO_HOST_TEST)
   if (R.Keys) {
-    PIANO_EARLY_KEYS EarlyKeys;
     uint8_t KeyBits = 0;
-    if (PianoEarlyKeysStart(Fdt, &EarlyKeys) && PianoEarlyKeysSample(&EarlyKeys, &KeyBits)) {
-      if (KeyBits == PIANO_EARLY_KEY_POWER) PowerOnlyHeld = 1;
+    if (PianoEarlyKeysStart(Fdt, &EarlyKeys) || PianoEarlyKeysStart(Fdt, &EarlyKeys)) {
+      HaveEarlyKeys = 1;
+      int Sampled = 0;
+      for (unsigned Try = 0; Try < 3U && !Sampled; ++Try) {
+        Sampled = PianoEarlyKeysSample(&EarlyKeys, &KeyBits);
+      }
+      if (Sampled && KeyBits == PIANO_EARLY_KEY_POWER) PowerOnlyHeld = 1;
     }
   }
 #endif
@@ -596,9 +602,10 @@ int PianoBootSelectEntry(const PIANO_MULTI_META *M, const void *Fdt, uint64_t Ba
   int ForceMenu = 0;
   if (TimeoutSec == 0U) {
 #if defined(__aarch64__) && defined(PIANO_EARLY_CHOOSER) && !defined(PIANO_HOST_TEST)
-    if (PowerOnlyHeld && R.Keys) {
+    if (PowerOnlyHeld && R.Keys && R.Splash) {
       ForceMenu = PianoEarlyConfirmPowerHold(Fdt, Base + M->SelectorOffset, SelectorBytes,
-                                             PogoFwLz4, PogoFwLz4Bytes, &PogoState, &MmuState);
+                                             PogoFwLz4, PogoFwLz4Bytes, &PogoState, &MmuState,
+                                             HaveEarlyKeys ? &EarlyKeys : NULL);
     }
 #endif
     if (!ForceMenu) {
@@ -613,10 +620,12 @@ int PianoBootSelectEntry(const PIANO_MULTI_META *M, const void *Fdt, uint64_t Ba
     unsigned Chosen = PianoEarlyChoose(Fdt, M, HiddenMask, DefaultIdx,
                                        TimeoutSec, StartPaused,
                                        Base + M->SelectorOffset, SelectorBytes,
-                                       PogoFwLz4, PogoFwLz4Bytes, &PogoState, &MmuState);
+                                       PogoFwLz4, PogoFwLz4Bytes, &PogoState, &MmuState,
+                                       HaveEarlyKeys ? &EarlyKeys : NULL);
     return (Chosen < M->EntryCount) ? (int)Chosen : 0;
   }
 #else
+  (void)EarlyKeys; (void)HaveEarlyKeys;
   (void)PogoFwLz4; (void)PogoFwLz4Bytes; (void)PogoState; (void)MmuState;
   return (int)DefaultIdx;
 #endif

@@ -926,14 +926,14 @@ do_add_entry() {
 
 do_upgrade_entry() {
   idx="$1"; fp="$2"; opt_dw="${3:-1}"; opt_sec="${4:-3}"
+  case "$idx" in [1-5]) ;; *) echo "条目编号必须为 1..5（Android 条目 0 由系统自身内核提供）。" >&2; exit 2 ;; esac
+  validate_user_path "$fp"
   is_live=false
   boot_is_wrapped && is_live=true
   if [ "$is_live" = "true" ]; then
     op_log_init "准备升级条目 #$idx"
     piano_check_unlocked
   fi
-  case "$idx" in [1-5]) ;; *) op_log -1 "非法条目编号"; echo "条目编号必须为 1..5（Android 条目 0 由系统自身内核提供）。" >&2; exit 2 ;; esac
-  validate_user_path "$fp"
 
   if [ "$is_live" = "true" ]; then
     ej=$(get_live_entry_json "$idx") || { op_log -1 "找不到条目 #$idx"; echo "找不到条目 #$idx" >&2; exit 2; }
@@ -1220,12 +1220,18 @@ case "$operation" in
         echo "当前状态: 尚未安装多系统引导（当前为原厂 BOOT），打开 WebUI 导入系统镜像后一键安装。" ;;
       migrate_multiboot)
         echo "当前状态: 检测到可无损迁移的 SunUEFI 合体引导，打开 WebUI 可一键升级至 MultiBoot v2。" ;;
+      ota_in_progress)
+        echo "当前状态: 系统 OTA 正在后台写入非活动槽位 ($other_slot)，请等待系统更新完成后再操作。" ;;
+      foreign_blocked)
+        echo "当前状态: 检测到不支持自动还原的第三方多系统 BOOT，请先刷回匹配的原厂 BOOT。" ;;
+      active_kernel_mismatch)
+        echo "当前状态: 当前槽位 ($slot) 的 BOOT 与正在运行的内核不一致，已暂停自动写入，请在 WebUI 核查。" ;;
       *)
-        _vis_cnt=$(printf '%s' "$st" | grep -o '"hidden":false' | wc -l | tr -d ' ')
+        _vis_cnt=$(printf '%s' "$info" | grep -o '"hidden":false' | wc -l | tr -d ' ')
         if [ "${_vis_cnt:-2}" -lt 2 ]; then
           echo "启动策略: 次级条目已全部隐藏，开机将跳过按键检测直进 ${def_nm:-android}"
         elif [ "${bt_sec:-5}" = "0" ]; then
-          if [ "$(json_field_bool "$st" same_selector)" = "false" ]; then
+          if [ "$(json_field_bool "$info" same_selector)" = "false" ]; then
             echo "启动策略: 0 秒跳过选单直进 ${def_nm:-android}（当前为旧版引导组件，同步前开机按音量键进入选单）"
           else
             echo "启动策略: 0 秒跳过选单直进 ${def_nm:-android}（开机持续单按电源键至底部进度走满可进入选单）"

@@ -260,14 +260,37 @@ static void read_record(struct record *r, const unsigned char generation[16], ui
   r->flags &= PIANO_BOOT_REQ_FLAG_MASK;
 }
 
+static int parse_u32_strict(const char *s, int allow_hex, uint32_t *out) {
+  if (!s || !s[0]) return -1;
+  int base = 10;
+  if (allow_hex && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+    if (!s[2]) return -1;
+    base = 16;
+    s += 2;
+  } else if (allow_hex && s[0] == '0' && s[1] != '\0') {
+    return -1;
+  }
+  for (const char *p = s; *p; ++p) {
+    unsigned char c = (unsigned char)*p;
+    int ok = (c >= '0' && c <= '9') ||
+             (base == 16 && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')));
+    if (!ok) return -1;
+  }
+  char *end = NULL;
+  errno = 0;
+  unsigned long long v = strtoull(s, &end, base);
+  if (errno != 0 || end == s || *end != '\0' || v > 0xFFFFFFFFULL) return -1;
+  *out = (uint32_t)v;
+  return 0;
+}
+
 static int resolve_target_arg(const char *arg, const PIANO_MULTI_META *meta, uint32_t *out_target) {
   if (!arg || !arg[0]) return -1;
   if (!strcasecmp(arg, "menu")) { *out_target = 0u; return 0; }
   if (!strncmp(arg, "entry:", 6)) {
-    char *end = NULL;
-    unsigned long idx = strtoul(arg + 6, &end, 10);
-    if (!end || *end || idx >= meta->EntryCount) return -1;
-    *out_target = (uint32_t)(idx + 1u);
+    uint32_t idx = 0;
+    if (parse_u32_strict(arg + 6, 0, &idx) != 0 || idx >= meta->EntryCount) return -1;
+    *out_target = idx + 1u;
     return 0;
   }
   for (uint32_t i = 0; i < meta->EntryCount; ++i) {
@@ -290,18 +313,6 @@ static void target_to_lower_name(uint32_t target, const PIANO_MULTI_META *meta, 
   size_t i = 0;
   for (; i < 15u && src[i]; ++i) out[i] = (char)tolower((unsigned char)src[i]);
   out[i] = '\0';
-}
-
-static int parse_u32_strict(const char *s, int base, uint32_t *out) {
-  if (!s) return -1;
-  while (*s == ' ' || *s == '\t') ++s;
-  if ((unsigned char)*s < '0' || (unsigned char)*s > '9') return -1;
-  char *end = NULL;
-  errno = 0;
-  unsigned long long v = strtoull(s, &end, base);
-  if (errno != 0 || end == s || *end != '\0' || v > 0xFFFFFFFFULL) return -1;
-  *out = (uint32_t)v;
-  return 0;
 }
 
 int main(int argc, char **argv) {
@@ -331,26 +342,24 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--payload-dir") && i + 1 < argc) payload_dir = argv[++i];
     else if (!strcmp(argv[i], "--target") && i + 1 < argc) target_arg = argv[++i];
     else if (!strcmp(argv[i], "--timeout") && i + 1 < argc) {
-      const char *v = argv[++i];
-      char *end = NULL;
-      long n = strtol(v, &end, 10);
-      if (end == v || *end || n < 0 || n > (long)PIANO_BOOT_TIMEOUT_MAX_SEC)
+      uint32_t n = 0;
+      if (parse_u32_strict(argv[++i], 0, &n) != 0 || n > PIANO_BOOT_TIMEOUT_MAX_SEC)
         return fail("--timeout requires an integer from 0 to 60");
       timeout_arg = (int)n;
     }
     else if (!strcmp(argv[i], "--expect-generation") && i + 1 < argc) expect_hex = argv[++i];
     else if (!strcmp(argv[i], "--hidden-mask") && i + 1 < argc) {
-      if (parse_u32_strict(argv[++i], 0, &set_hidden_mask) != 0)
+      if (parse_u32_strict(argv[++i], 1, &set_hidden_mask) != 0)
         return fail("--hidden-mask requires an unsigned 32-bit integer");
       have_hidden_mask = 1;
     } else if (!strcmp(argv[i], "--hide") && i + 1 < argc) {
       uint32_t idx = 0;
-      if (parse_u32_strict(argv[++i], 10, &idx) != 0 || idx == 0 || idx >= PIANO_MAX_ENTRIES)
+      if (parse_u32_strict(argv[++i], 0, &idx) != 0 || idx == 0 || idx >= PIANO_MAX_ENTRIES)
         return fail("--hide requires entry index 1..5 (Android entry 0 cannot be hidden)");
       hide_bits |= (1u << idx);
     } else if (!strcmp(argv[i], "--show") && i + 1 < argc) {
       uint32_t idx = 0;
-      if (parse_u32_strict(argv[++i], 10, &idx) != 0 || idx >= PIANO_MAX_ENTRIES)
+      if (parse_u32_strict(argv[++i], 0, &idx) != 0 || idx >= PIANO_MAX_ENTRIES)
         return fail("--show requires entry index 0..5");
       show_bits |= (1u << idx);
     } else if (!strcmp(argv[i], "--usb-charger") && i + 1 < argc) {
@@ -427,6 +436,14 @@ int main(int argc, char **argv) {
       new_timeout = (unsigned)timeout_arg;
     }
     uint32_t valid_bits = ((1u << meta.EntryCount) - 1u) & ~1u;
+    if ((hide_bits & ~valid_bits) != 0u) {
+      close(fd);
+      return fail("--hide entry index out of range for installed entries");
+    }
+    if ((show_bits & ~((1u << meta.EntryCount) - 1u)) != 0u) {
+      close(fd);
+      return fail("--show entry index out of range for installed entries");
+    }
     uint32_t new_hidden = have_hidden_mask ? (set_hidden_mask & valid_bits) : hidden;
     new_hidden = (new_hidden | (hide_bits & valid_bits)) & ~(show_bits & valid_bits) & ~1u;
     int default_is_hidden = (new_default > 0u) &&

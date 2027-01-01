@@ -69,10 +69,10 @@ Download from [Releases](https://github.com/SKI-NIGHT/piano-multiboot/releases):
 
 | File | Description |
 | --- | --- |
-| **`Piano-MultiBoot-Lite-v2.2.0.zip`** | Android module for KernelSU / SukiSU / Magisk (no third-party OS images bundled). |
-| **`piano-multiboot-offline-pc-v2.2.0.zip`** | Cross-platform pure-Python PC offline bundle. |
+| **`Piano-MultiBoot-Lite-v2.2.1.zip`** | Android module for KernelSU / SukiSU / Magisk (no third-party OS images bundled). |
+| **`piano-multiboot-offline-pc-v2.2.1.zip`** | Cross-platform pure-Python PC offline bundle. |
 
-1. Flash `Piano-MultiBoot-Lite-v2.2.0.zip` in KernelSU / SukiSU / Magisk and **reboot once**.
+1. Flash `Piano-MultiBoot-Lite-v2.2.1.zip` in KernelSU / SukiSU / Magisk and **reboot once**.
    - Fresh installs **never modify `boot`** during flashing;
    - Existing users upgrading the module get their boot components updated automatically while keeping all installed systems — only one reboot needed.
 2. Open the module **WebUI**:
@@ -82,7 +82,7 @@ Download from [Releases](https://github.com/SKI-NIGHT/piano-multiboot/releases):
    - **Back to stock**: Tap **Restore Stock Boot** on the Systems page or uninstall the module.
 
 > [!NOTE]
-> If your device still uses an early v1.x test format, flash the matching official stock `boot` first before installing `v2.2.0`.
+> If your device still uses an early v1.x test format, flash the matching official stock `boot` first before installing `v2.2.1`.
 
 ### Option B: PC Offline Tool
 

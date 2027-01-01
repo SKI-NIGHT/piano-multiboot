@@ -951,15 +951,38 @@ static struct payload_bundle_v2 load_payloads_v2(const char *dir,
   return pb;
 }
 
+static int parse_u32_strict(const char *s, int allow_hex, uint32_t *out) {
+  if (!s || !s[0]) return -1;
+  int base = 10;
+  if (allow_hex && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+    if (!s[2]) return -1;
+    base = 16;
+    s += 2;
+  } else if (allow_hex && s[0] == '0' && s[1] != '\0') {
+    return -1;
+  }
+  for (const char *p = s; *p; ++p) {
+    unsigned char c = (unsigned char)*p;
+    int ok = (c >= '0' && c <= '9') ||
+             (base == 16 && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')));
+    if (!ok) return -1;
+  }
+  char *end = NULL;
+  errno = 0;
+  unsigned long long v = strtoull(s, &end, base);
+  if (errno != 0 || end == s || *end != '\0' || v > 0xFFFFFFFFULL) return -1;
+  *out = (uint32_t)v;
+  return 0;
+}
+
 static int resolve_target_for_bundle(const char *arg, const struct payload_bundle_v2 *pb, uint32_t *out_t) {
   if (!arg || !arg[0]) return -1;
   if (!strcasecmp(arg, "menu")) { *out_t = 0u; return 0; }
   if (!strcasecmp(arg, "android")) { *out_t = 1u; return 0; }
   if (!strncmp(arg, "entry:", 6)) {
-    char *end = NULL;
-    unsigned long idx = strtoul(arg + 6, &end, 10);
-    if (!end || *end || idx > pb->sec_count) return -1;
-    *out_t = (uint32_t)(idx + 1u);
+    uint32_t idx = 0;
+    if (parse_u32_strict(arg + 6, 0, &idx) != 0 || idx > pb->sec_count) return -1;
+    *out_t = idx + 1u;
     return 0;
   }
   for (uint32_t i = 0; i < pb->sec_count; ++i) {
@@ -1070,24 +1093,47 @@ static struct blob build_multiv2_boot(const unsigned char *stock, const struct p
       init_def = 0u;
       init_to = prev_to;
     }
+    uint32_t old_matched[PIANO_MAX_ENTRIES] = { 0 };
+    uint8_t new_claimed[PIANO_MAX_ENTRIES] = { 0 };
+    /* Pass 1: exact case-insensitive name matches claim their destination slot first */
     for (uint32_t old_id = 1; old_id < previous->EntryCount; ++old_id) {
-      uint32_t matched = 0u;
       for (uint32_t new_id = 1; new_id < entry_count; ++new_id) {
-        if (!strncasecmp(previous->Entries[old_id].Name, pb->sec[new_id - 1].name, 16)) {
-          matched = new_id;
+        if (!new_claimed[new_id] && !strncasecmp(previous->Entries[old_id].Name, pb->sec[new_id - 1].name, 16)) {
+          old_matched[old_id] = new_id;
+          new_claimed[new_id] = 1u;
           break;
         }
       }
-      if (!matched && prev_payload_sha) {
+    }
+    /* Pass 2: payload_sha fallback only matches unambiguous 1-to-1 pairs among
+     * unmatched old entries and unclaimed new slots */
+    if (prev_payload_sha) {
+      for (uint32_t old_id = 1; old_id < previous->EntryCount; ++old_id) {
+        if (old_matched[old_id]) continue;
+        uint32_t old_hits = 0u;
+        for (uint32_t oid2 = 1; oid2 < previous->EntryCount; ++oid2) {
+          if (!old_matched[oid2] &&
+              !memcmp(prev_payload_sha[old_id], prev_payload_sha[oid2], 32u)) {
+            ++old_hits;
+          }
+        }
+        if (old_hits != 1u) continue;
         uint32_t hits = 0u, cand = 0u;
         for (uint32_t new_id = 1; new_id < entry_count; ++new_id) {
-          if (!memcmp(prev_payload_sha[old_id], pb->sec[new_id - 1].hdr.payload_sha, 32u)) {
+          if (!new_claimed[new_id] &&
+              !memcmp(prev_payload_sha[old_id], pb->sec[new_id - 1].hdr.payload_sha, 32u)) {
             cand = new_id;
             ++hits;
           }
         }
-        if (hits == 1u) matched = cand;
+        if (hits == 1u) {
+          old_matched[old_id] = cand;
+          new_claimed[cand] = 1u;
+        }
       }
+    }
+    for (uint32_t old_id = 1; old_id < previous->EntryCount; ++old_id) {
+      uint32_t matched = old_matched[old_id];
       if (matched) {
         if (prev_def == old_id) {
           init_def = matched;
@@ -1171,7 +1217,7 @@ static struct blob build_multiv2_boot(const unsigned char *stock, const struct p
     PIANO_BOOT_ENTRY *e = &meta.Entries[i + 1u];
     e->EntryId      = i + 1u;
     e->Kind         = le->hdr.kind;
-    e->Flags        = PIANO_EF_PRESENT | (le->hdr.entry_flags & PIANO_EF_ZERO_X0);
+    e->Flags        = PIANO_EF_PRESENT | (le->hdr.entry_flags & (PIANO_EF_HIDDEN | PIANO_EF_ZERO_X0));
     e->IconKind     = le->icon;
     e->AccentRgb    = le->accent & 0xFFFFFFu;
     memcpy(e->Name, le->name, 16);
@@ -1348,23 +1394,16 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--output") && i + 1 < argc) output = argv[++i];
     else if (!strcmp(argv[i], "--target") && i + 1 < argc) target_arg = argv[++i];
     else if (!strcmp(argv[i], "--timeout") && i + 1 < argc) {
-      const char *value = argv[++i]; char *end = NULL;
-      long n = strtol(value, &end, 10);
-      require(end != value && !*end && n >= 0 && n <= (long)PIANO_BOOT_TIMEOUT_MAX_SEC,
+      uint32_t n = 0;
+      require(parse_u32_strict(argv[++i], 0, &n) == 0 && n <= PIANO_BOOT_TIMEOUT_MAX_SEC,
               "--timeout expects 0..60");
       opt_timeout = (int)n;
     }
     else if (!strcmp(argv[i], "--hidden-mask") && i + 1 < argc) {
-      const char *value = argv[++i];
-      while (*value == ' ' || *value == '\t') ++value;
-      require((unsigned char)*value >= '0' && (unsigned char)*value <= '9',
+      uint32_t mask = 0;
+      require(parse_u32_strict(argv[++i], 1, &mask) == 0,
               "--hidden-mask expects an unsigned 32-bit integer");
-      char *end = NULL;
-      errno = 0;
-      unsigned long long mask = strtoull(value, &end, 0);
-      require(errno == 0 && end != value && !*end && mask <= 0xFFFFFFFFULL,
-              "--hidden-mask expects an unsigned 32-bit integer");
-      opt_hidden_mask = (uint32_t)mask;
+      opt_hidden_mask = mask;
       have_hidden = 1;
     }
     else if (!strcmp(argv[i], "--usb-charger") && i + 1 < argc) {
@@ -1378,9 +1417,8 @@ int main(int argc, char **argv) {
       require(!strcmp(value, "0") || !strcmp(value, "1"), "--direct-windows expects 0 or 1");
       direct_windows = value[0] - '0';
     } else if (!strcmp(argv[i], "--windows-menu-seconds") && i + 1 < argc) {
-      const char *value = argv[++i]; char *end = NULL;
-      long n = strtol(value, &end, 10);
-      require(end != value && !*end && n >= 0 && n <= 60, "--windows-menu-seconds expects 0..60");
+      uint32_t n = 0;
+      require(parse_u32_strict(argv[++i], 0, &n) == 0 && n <= 60u, "--windows-menu-seconds expects 0..60");
       windows_menu_seconds = (int)n;
     }
     else if (!strcmp(argv[i], "--require-running-kernel")) require_running = 1;
@@ -1500,31 +1538,35 @@ int main(int argc, char **argv) {
     size_t used = strlen(manifest);
     char generation[33];
     hex_encode(mi.bundle_sha, 16, generation);
+    char paths[PIANO_MAX_ENTRIES - 1][512];
+    char manifest_path[512];
+    /* Pre-validate and check every destination path before writing any file (all-or-nothing) */
     for (uint32_t i = 0; i < pb.sec_count; ++i) {
       const struct loaded_entry *entry = &pb.sec[i];
-      char name[16], path[512], key[64];
+      char name[16], key[64];
       require(memchr(entry->name, '\0', sizeof(entry->name)) &&
               !up_validate_entry_name(entry->name, name, NULL, 0) &&
               !memcmp(name, entry->name, sizeof(name)), "invalid BOOT entry name");
       require(entry->icon <= PIANO_ICON_UEFI && entry->accent <= 0xffffffu,
               "invalid BOOT entry appearance");
       snprintf(key, sizeof(key), "boot-%s-%u", generation, i + 1);
-      int n = snprintf(path, sizeof(path), "%s/%s.uefi", output, key);
-      require(n > 0 && (size_t)n < sizeof(path), "export path too long");
+      int n = snprintf(paths[i], sizeof(paths[i]), "%s/%s.uefi", output, key);
+      require(n > 0 && (size_t)n < sizeof(paths[i]), "export path too long");
       n = snprintf(manifest + used, sizeof(manifest) - used, "%s|%s|%s|%06X|%s\n",
-                   key, name, up_icon_name(entry->icon), entry->accent, path);
+                   key, name, up_icon_name(entry->icon), entry->accent, paths[i]);
       require(n > 0 && (size_t)n < sizeof(manifest) - used, "entry manifest too large");
       used += (size_t)n;
       struct stat st;
-      require(lstat(path, &st) != 0 && errno == ENOENT, "export destination already exists");
-      write_target_verified(path, entry->data.data, entry->data.size);
+      require(lstat(paths[i], &st) != 0 && errno == ENOENT, "export destination already exists");
     }
-    char path[512];
-    int n = snprintf(path, sizeof(path), "%s/entries.conf", output);
-    require(n > 0 && (size_t)n < sizeof(path), "export path too long");
-    struct stat st;
-    require(lstat(path, &st) != 0 && errno == ENOENT, "export manifest already exists");
-    write_target_verified(path, (const unsigned char *)manifest, used);
+    int mn = snprintf(manifest_path, sizeof(manifest_path), "%s/entries.conf", output);
+    require(mn > 0 && (size_t)mn < sizeof(manifest_path), "export path too long");
+    struct stat mst;
+    require(lstat(manifest_path, &mst) != 0 && errno == ENOENT, "export manifest already exists");
+    for (uint32_t i = 0; i < pb.sec_count; ++i) {
+      write_target_verified(paths[i], pb.sec[i].data.data, pb.sec[i].data.size);
+    }
+    write_target_verified(manifest_path, (const unsigned char *)manifest, used);
     free_bundle_v2(&pb);
     printf("{\"generation\":\"%s\"}\n", generation);
     return 0;
@@ -1913,12 +1955,13 @@ int main(int argc, char **argv) {
     target_to_lower_name_v2(final_def + 1u, &out_mi.meta, def_name);
     uint64_t free_bytes = (used_bytes < BOOT_BYTES) ? (BOOT_BYTES - used_bytes) : 0u;
 
+    unsigned final_seq = (final_t || final_h || final_f) ? 1u : 0u;
     printf("{\"operation\":\"%s\",\"wrapped\":true,\"format\":\"PIANO-MULTIv2\","
            "\"migrated_from\":\"%s\",\"entry_count\":%u,\"hidden_mask\":%u,\"usb_charger_mode\":%s,"
            "\"kernel_matches_running\":%s,\"boot_kernel_release\":\"%s\","
            "\"target\":%u,\"target_name\":\"%s\","
            "\"default_entry\":%u,\"default_entry_name\":\"%s\",\"boot_timeout_sec\":%u,"
-           "\"generation\":\"%s\","
+           "\"sequence\":%u,\"generation\":\"%s\","
            "\"selector_sha256\":\"%s\","
            "\"container_bytes\":%" PRIu64 ",\"boot_used_bytes\":%" PRIu64
            ",\"boot_free_bytes\":%" PRIu64 ",\"boot_max_bytes\":%u,"
@@ -1926,7 +1969,7 @@ int main(int argc, char **argv) {
            action, migrated_from, out_mi.meta.EntryCount, final_h,
            (final_f & PIANO_BOOT_REQ_FLAG_USB_CHARGER) ? "true" : "false",
            kmatch ? "true" : "false", boot_rel_esc,
-           final_t, tname, final_def, def_name, final_to, gen_hex, sel_hex,
+           final_t, tname, final_def, def_name, final_to, final_seq, gen_hex, sel_hex,
            out_mi.meta.ContainerBytes, used_bytes, free_bytes, BOOT_BYTES, stock_hex, packed_hex, previous_entry_sha);
     print_entries_json(&out_mi.meta, final_h, out_mi.entry_sha);
     if (auto_imported) {
