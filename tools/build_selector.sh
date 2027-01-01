@@ -10,9 +10,9 @@ NM="$LLVM_BIN/llvm-nm"
 [ -x "$READELF" ] || READELF="$(command -v llvm-readelf || command -v readelf)"
 [ -x "$NM" ] || NM="$(command -v llvm-nm || command -v nm)"
 
+rm -rf "$S"
 mkdir -p "$S" "$B"
 cp -f "$ROOT"/selector/* "$S/"
-rm -rf "$S/out"
 make -C "$S" all
 
 RELOCS=$("$READELF" -r "$S/out/bootselect_multi.elf")

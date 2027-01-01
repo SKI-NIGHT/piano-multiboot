@@ -201,13 +201,35 @@ static void write_target_verified(const char *path, const unsigned char *data, s
     close(rfd);
     require(ok, "block device write/readback verification failed");
   } else {
-    int wfd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    require(wfd >= 0, "cannot create output file");
-    require(!transfer_all(wfd, (unsigned char *)data, size, 0, 1) && !fsync(wfd), "file write failed");
+    require(!existed || S_ISREG(info.st_mode), "output target must be a regular file or block device");
+    char tmp_path[1024];
+    int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.XXXXXX", path);
+    require(tn > 0 && (size_t)tn < sizeof(tmp_path), "output path too long");
+    int wfd = mkstemp(tmp_path);
+    require(wfd >= 0, "cannot create temporary output file");
+    (void)fchmod(wfd, 0644);
+    int wok = (!transfer_all(wfd, (unsigned char *)data, size, 0, 1) && !fsync(wfd));
+    int mok = 0;
+    if (wok) {
+      unsigned char *verify = malloc(size ? size : 1u);
+      if (verify) {
+        mok = (!transfer_all(wfd, verify, size, 0, 0) && !memcmp(verify, data, size));
+        free(verify);
+      }
+    }
     close(wfd);
-    struct blob check = read_file_exact(path, size);
-    require(check.size == size && !memcmp(check.data, data, size), "output file readback mismatch");
-    free(check.data);
+    if (!wok) {
+      unlink(tmp_path);
+      fail("file write failed");
+    }
+    if (!mok) {
+      unlink(tmp_path);
+      fail("output file readback mismatch");
+    }
+    if (rename(tmp_path, path) != 0) {
+      unlink(tmp_path);
+      fail("cannot atomically replace output file");
+    }
   }
 }
 
@@ -611,8 +633,8 @@ static void add_unsigned_avb(unsigned char *out, uint64_t orig_end, const unsign
   const unsigned char *desc = stock + avb->desc_offset;
   while (at + 16u <= avb->desc_bytes) {
     uint64_t tag = be64(desc + at), body = be64(desc + at + 8);
+    require(body <= avb->desc_bytes - at - 16u, "corrupt AVB descriptor");
     uint64_t sz = 16u + body;
-    require(at + sz <= avb->desc_bytes, "corrupt AVB descriptor");
     if (tag == 0u) {
       memcpy(props + props_len, desc + at, (size_t)sz);
       props_len += sz;
@@ -948,6 +970,7 @@ static int resolve_target_for_bundle(const char *arg, const struct payload_bundl
 
 static struct blob build_multiv2_boot(const unsigned char *stock, const struct payload_bundle_v2 *pb,
                                       int have_target, uint32_t target,
+                                      int opt_timeout,
                                       int have_hidden, uint32_t hidden_mask,
                                       int opt_usb_charger,
                                       const unsigned char *saved_req, int have_saved_req,
@@ -1032,14 +1055,21 @@ static struct blob build_multiv2_boot(const unsigned char *stock, const struct p
 
   uint32_t entry_count = 1u + pb->sec_count;
   uint32_t valid_hmask = ((1u << entry_count) - 1u) & ~1u;
-  uint32_t init_t = PIANO_BOOT_REQUEST_MENU;
+  unsigned init_def = 0u;
+  unsigned init_to = PIANO_BOOT_TIMEOUT_DEFAULT_SEC;
   uint32_t init_h = 0u;
-  uint32_t init_f = 0u;
+  uint32_t init_base_f = 0u;
   if (have_saved_req) {
     uint32_t prev_t = 0, prev_h = 0, prev_f = 0;
     PianoBootRequestReadFull(saved_req, previous->BundleSha256, previous->EntryCount, &prev_t, &prev_h, &prev_f);
-    if (prev_t == 1u) init_t = 1u;
-    init_f = prev_f & PIANO_BOOT_REQ_FLAG_MASK;
+    unsigned prev_def = PianoBootRequestDefaultEntry(prev_t, previous->EntryCount);
+    unsigned prev_to = PianoBootRequestTimeoutSec(prev_t, prev_f);
+    init_base_f = prev_f & PIANO_BOOT_REQ_FLAG_USB_CHARGER;
+    int matched_default = (prev_def == 0u);
+    if (prev_def == 0u) {
+      init_def = 0u;
+      init_to = prev_to;
+    }
     for (uint32_t old_id = 1; old_id < previous->EntryCount; ++old_id) {
       uint32_t matched = 0u;
       for (uint32_t new_id = 1; new_id < entry_count; ++new_id) {
@@ -1059,19 +1089,48 @@ static struct blob build_multiv2_boot(const unsigned char *stock, const struct p
         if (hits == 1u) matched = cand;
       }
       if (matched) {
-        if (prev_t == old_id + 1u) init_t = matched + 1u;
+        if (prev_def == old_id) {
+          init_def = matched;
+          init_to = prev_to;
+          matched_default = 1;
+        }
         if (prev_h & (1u << old_id)) init_h |= 1u << matched;
       }
+    }
+    if (!matched_default) {
+      init_def = 0u;
+      init_to = PIANO_BOOT_TIMEOUT_DEFAULT_SEC;
     }
   }
   if (have_target) {
     require(target <= entry_count, "requested --target out of range");
-    init_t = target;
+    init_def = PianoBootRequestDefaultEntry(target, entry_count);
+    if (opt_timeout < 0) {
+      init_to = (target == PIANO_BOOT_REQUEST_MENU) ? PIANO_BOOT_TIMEOUT_DEFAULT_SEC : 0u;
+    }
+  }
+  if (opt_timeout >= 0) {
+    init_to = (unsigned)opt_timeout;
   }
   if (have_hidden) init_h = hidden_mask & valid_hmask;
-  if (opt_usb_charger == 1) init_f |= PIANO_BOOT_REQ_FLAG_USB_CHARGER;
-  else if (opt_usb_charger == 0) init_f &= ~PIANO_BOOT_REQ_FLAG_USB_CHARGER;
-  init_f &= PIANO_BOOT_REQ_FLAG_MASK;
+  if (opt_usb_charger == 1) init_base_f |= PIANO_BOOT_REQ_FLAG_USB_CHARGER;
+  else if (opt_usb_charger == 0) init_base_f &= ~PIANO_BOOT_REQ_FLAG_USB_CHARGER;
+
+  int init_def_hidden = (init_def > 0u) &&
+    (((init_h & (1u << init_def)) != 0u) ||
+     ((pb->sec[init_def - 1].hdr.entry_flags & PIANO_EF_HIDDEN) != 0u));
+  if (init_def_hidden) {
+    if (have_target || have_hidden) {
+      fail("hidden entry cannot be set as default boot target");
+    }
+    init_def = 0u;
+    init_to = PIANO_BOOT_TIMEOUT_DEFAULT_SEC;
+  }
+
+  unsigned init_t_u = 0u;
+  uint32_t init_f = 0u;
+  PianoBootRequestNormalize(init_def, init_to, init_base_f, &init_t_u, &init_f);
+  uint32_t init_t = (uint32_t)init_t_u;
 
   unsigned char rp[PAGE];
   make_request_page_v2(rp, pb->bundle_sha, (init_t || init_h || init_f) ? 1u : 0u, init_t, init_h, init_f);
@@ -1229,6 +1288,7 @@ int main(int argc, char **argv) {
          "  --direct-windows 0|1    enable or disable AuxiliaryOS direct boot\n"
          "  --windows-menu-seconds N  show AuxiliaryOS menu for 0..60 seconds before direct boot\n"
          "  --target menu|entry:0..5|<name>   set initial boot target\n"
+         "  --timeout 0..60         set boot menu countdown seconds (0 = direct boot)\n"
          "  --hidden-mask MASK      set initial hidden bitmask\n"
          "  --usb-charger 0|1       force off-mode charging on cold USB charger wakeup\n"
          "  --output FILE | --execute\n"
@@ -1247,6 +1307,7 @@ int main(int argc, char **argv) {
   int execute = 0, require_running = 0, direct_windows = -1, windows_menu_seconds = -2;
   int have_hidden = 0; uint32_t opt_hidden_mask = 0;
   int opt_usb_charger = -1;
+  int opt_timeout = -1;
   struct entry_spec cli_specs[PIANO_MAX_ENTRIES - 1];
   uint32_t cli_spec_count = 0;
 
@@ -1286,8 +1347,24 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "--accent") && i + 1 < argc) opt_accent = argv[++i];
     else if (!strcmp(argv[i], "--output") && i + 1 < argc) output = argv[++i];
     else if (!strcmp(argv[i], "--target") && i + 1 < argc) target_arg = argv[++i];
+    else if (!strcmp(argv[i], "--timeout") && i + 1 < argc) {
+      const char *value = argv[++i]; char *end = NULL;
+      long n = strtol(value, &end, 10);
+      require(end != value && !*end && n >= 0 && n <= (long)PIANO_BOOT_TIMEOUT_MAX_SEC,
+              "--timeout expects 0..60");
+      opt_timeout = (int)n;
+    }
     else if (!strcmp(argv[i], "--hidden-mask") && i + 1 < argc) {
-      opt_hidden_mask = (uint32_t)strtoul(argv[++i], NULL, 0);
+      const char *value = argv[++i];
+      while (*value == ' ' || *value == '\t') ++value;
+      require((unsigned char)*value >= '0' && (unsigned char)*value <= '9',
+              "--hidden-mask expects an unsigned 32-bit integer");
+      char *end = NULL;
+      errno = 0;
+      unsigned long long mask = strtoull(value, &end, 0);
+      require(errno == 0 && end != value && !*end && mask <= 0xFFFFFFFFULL,
+              "--hidden-mask expects an unsigned 32-bit integer");
+      opt_hidden_mask = (uint32_t)mask;
       have_hidden = 1;
     }
     else if (!strcmp(argv[i], "--usb-charger") && i + 1 < argc) {
@@ -1518,11 +1595,14 @@ int main(int argc, char **argv) {
         free_bundle_v2(&pb);
       }
 
-      char gen_hex[33], stock_hex[65], sel_hex[65], tname[20];
+      char gen_hex[33], stock_hex[65], sel_hex[65], tname[20], def_name[20];
       hex_encode(mi.bundle_sha, 16, gen_hex);
       hex_encode(stock_sha, 32, stock_hex);
       hex_encode(mi.sel_sha, 32, sel_hex);
       target_to_lower_name_v2(req_t, &mi.meta, tname);
+      unsigned def_idx = PianoBootRequestDefaultEntry(req_t, mi.meta.EntryCount);
+      unsigned boot_timeout = PianoBootRequestTimeoutSec(req_t, req_flags);
+      target_to_lower_name_v2(def_idx + 1u, &mi.meta, def_name);
       json_escape(boot_rel, boot_rel_esc, sizeof(boot_rel_esc));
       json_escape(run_rel, run_rel_esc, sizeof(run_rel_esc));
       uint64_t free_bytes = (mi.boot_used_bytes < BOOT_BYTES) ? (BOOT_BYTES - mi.boot_used_bytes) : 0u;
@@ -1532,7 +1612,9 @@ int main(int argc, char **argv) {
              "\"same_core\":%s,\"same_selector\":%s,\"same_pogo\":%s,\"same_entries\":%s,"
              "\"kernel_matches_running\":%s,\"needs_ota_update\":false,"
              "\"boot_kernel_release\":\"%s\",\"running_kernel_release\":\"%s\","
-             "\"target\":%u,\"target_name\":\"%s\",\"generation\":\"%s\","
+             "\"target\":%u,\"target_name\":\"%s\","
+             "\"default_entry\":%u,\"default_entry_name\":\"%s\",\"boot_timeout_sec\":%u,"
+             "\"generation\":\"%s\","
              "\"selector_sha256\":\"%s\","
              "\"container_bytes\":%" PRIu64 ",\"boot_used_bytes\":%" PRIu64
              ",\"boot_free_bytes\":%" PRIu64 ",\"boot_max_bytes\":%u,"
@@ -1542,7 +1624,7 @@ int main(int argc, char **argv) {
              same_sel && same_pogo && same_entries ? "true" : "false",
              same_sel ? "true" : "false", same_pogo ? "true" : "false", same_entries ? "true" : "false",
              kmatch ? "true" : "false",
-             boot_rel_esc, run_rel_esc, req_t, tname, gen_hex, sel_hex,
+             boot_rel_esc, run_rel_esc, req_t, tname, def_idx, def_name, boot_timeout, gen_hex, sel_hex,
              mi.meta.ContainerBytes, mi.boot_used_bytes, free_bytes, BOOT_BYTES, stock_hex);
       print_entries_json(&mi.meta, hidden_mask, mi.entry_sha);
       printf("}\n");
@@ -1800,7 +1882,7 @@ int main(int argc, char **argv) {
     uint64_t used_bytes = 0;
     uint8_t stock_sha[32], packed_sha[32];
     struct multiv2_inspect out_mi;
-    struct blob packed = build_multiv2_boot(stock.data, &pb, have_target, target,
+    struct blob packed = build_multiv2_boot(stock.data, &pb, have_target, target, opt_timeout,
                                             have_hidden, opt_hidden_mask, opt_usb_charger,
                                             saved_req, has_saved_req, &previous, prev_payload_sha,
                                             &used_bytes, stock_sha, &out_mi);
@@ -1816,7 +1898,7 @@ int main(int argc, char **argv) {
     piano_sha256(packed.data, packed.size, packed_sha);
     op_progress(98, "96 MiB 读回校验一致，操作成功！");
 
-    char stock_hex[65], packed_hex[65], sel_hex[65], gen_hex[33], boot_rel_esc[256], tname[20];
+    char stock_hex[65], packed_hex[65], sel_hex[65], gen_hex[33], boot_rel_esc[256], tname[20], def_name[20];
     hex_encode(stock_sha, 32, stock_hex);
     hex_encode(packed_sha, 32, packed_hex);
     hex_encode(pb.sel_sha, 32, sel_hex);
@@ -1826,12 +1908,17 @@ int main(int argc, char **argv) {
     uint32_t final_t = 0, final_h = 0, final_f = 0;
     PianoBootRequestReadFull(out_mi.req_pages, pb.bundle_sha, out_mi.meta.EntryCount, &final_t, &final_h, &final_f);
     target_to_lower_name_v2(final_t, &out_mi.meta, tname);
+    unsigned final_def = PianoBootRequestDefaultEntry(final_t, out_mi.meta.EntryCount);
+    unsigned final_to = PianoBootRequestTimeoutSec(final_t, final_f);
+    target_to_lower_name_v2(final_def + 1u, &out_mi.meta, def_name);
     uint64_t free_bytes = (used_bytes < BOOT_BYTES) ? (BOOT_BYTES - used_bytes) : 0u;
 
     printf("{\"operation\":\"%s\",\"wrapped\":true,\"format\":\"PIANO-MULTIv2\","
            "\"migrated_from\":\"%s\",\"entry_count\":%u,\"hidden_mask\":%u,\"usb_charger_mode\":%s,"
            "\"kernel_matches_running\":%s,\"boot_kernel_release\":\"%s\","
-           "\"target\":%u,\"target_name\":\"%s\",\"generation\":\"%s\","
+           "\"target\":%u,\"target_name\":\"%s\","
+           "\"default_entry\":%u,\"default_entry_name\":\"%s\",\"boot_timeout_sec\":%u,"
+           "\"generation\":\"%s\","
            "\"selector_sha256\":\"%s\","
            "\"container_bytes\":%" PRIu64 ",\"boot_used_bytes\":%" PRIu64
            ",\"boot_free_bytes\":%" PRIu64 ",\"boot_max_bytes\":%u,"
@@ -1839,7 +1926,7 @@ int main(int argc, char **argv) {
            action, migrated_from, out_mi.meta.EntryCount, final_h,
            (final_f & PIANO_BOOT_REQ_FLAG_USB_CHARGER) ? "true" : "false",
            kmatch ? "true" : "false", boot_rel_esc,
-           final_t, tname, gen_hex, sel_hex,
+           final_t, tname, final_def, def_name, final_to, gen_hex, sel_hex,
            out_mi.meta.ContainerBytes, used_bytes, free_bytes, BOOT_BYTES, stock_hex, packed_hex, previous_entry_sha);
     print_entries_json(&out_mi.meta, final_h, out_mi.entry_sha);
     if (auto_imported) {

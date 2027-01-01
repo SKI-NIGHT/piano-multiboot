@@ -241,7 +241,7 @@ static void read_record(struct record *r, const unsigned char generation[16], ui
   } else if (ver == 3u) {
     r->hidden_mask = le32(p + 56) & ~1u;
     r->flags = le32(p + 60);
-    if ((r->flags & ~PIANO_BOOT_REQ_FLAG_MASK) != 0u) {
+    if (!PianoBootRequestFlagsValid(r->flags)) {
       r->valid = 0;
       return;
     }
@@ -292,11 +292,24 @@ static void target_to_lower_name(uint32_t target, const PIANO_MULTI_META *meta, 
   out[i] = '\0';
 }
 
+static int parse_u32_strict(const char *s, int base, uint32_t *out) {
+  if (!s) return -1;
+  while (*s == ' ' || *s == '\t') ++s;
+  if ((unsigned char)*s < '0' || (unsigned char)*s > '9') return -1;
+  char *end = NULL;
+  errno = 0;
+  unsigned long long v = strtoull(s, &end, base);
+  if (errno != 0 || end == s || *end != '\0' || v > 0xFFFFFFFFULL) return -1;
+  *out = (uint32_t)v;
+  return 0;
+}
+
 int main(int argc, char **argv) {
   if (argc == 2 && !strcmp(argv[1], "--help")) {
     puts("piano-multiboot-request status|set --device PATH\n"
          "  [--payload-dir DIR]\n"
          "  [--target menu|entry:0..5|<entry-name>]\n"
+         "  [--timeout 0..60]\n"
          "  [--hidden-mask MASK] [--hide ENTRY_IDX] [--show ENTRY_IDX]\n"
          "  [--usb-charger 0|1]\n"
          "  [--expect-generation HEX32]");
@@ -311,22 +324,34 @@ int main(int argc, char **argv) {
   uint32_t set_hidden_mask = 0;
   uint32_t hide_bits = 0, show_bits = 0;
   int usb_charger_arg = -1;
+  int timeout_arg = -1;
 
   for (int i = 2; i < argc; ++i) {
     if (!strcmp(argv[i], "--device") && i + 1 < argc) path = argv[++i];
     else if (!strcmp(argv[i], "--payload-dir") && i + 1 < argc) payload_dir = argv[++i];
     else if (!strcmp(argv[i], "--target") && i + 1 < argc) target_arg = argv[++i];
+    else if (!strcmp(argv[i], "--timeout") && i + 1 < argc) {
+      const char *v = argv[++i];
+      char *end = NULL;
+      long n = strtol(v, &end, 10);
+      if (end == v || *end || n < 0 || n > (long)PIANO_BOOT_TIMEOUT_MAX_SEC)
+        return fail("--timeout requires an integer from 0 to 60");
+      timeout_arg = (int)n;
+    }
     else if (!strcmp(argv[i], "--expect-generation") && i + 1 < argc) expect_hex = argv[++i];
     else if (!strcmp(argv[i], "--hidden-mask") && i + 1 < argc) {
-      set_hidden_mask = (uint32_t)strtoul(argv[++i], NULL, 0);
+      if (parse_u32_strict(argv[++i], 0, &set_hidden_mask) != 0)
+        return fail("--hidden-mask requires an unsigned 32-bit integer");
       have_hidden_mask = 1;
     } else if (!strcmp(argv[i], "--hide") && i + 1 < argc) {
-      unsigned long idx = strtoul(argv[++i], NULL, 10);
-      if (idx == 0 || idx >= PIANO_MAX_ENTRIES) return fail("--hide requires entry index 1..5 (Android entry 0 cannot be hidden)");
+      uint32_t idx = 0;
+      if (parse_u32_strict(argv[++i], 10, &idx) != 0 || idx == 0 || idx >= PIANO_MAX_ENTRIES)
+        return fail("--hide requires entry index 1..5 (Android entry 0 cannot be hidden)");
       hide_bits |= (1u << idx);
     } else if (!strcmp(argv[i], "--show") && i + 1 < argc) {
-      unsigned long idx = strtoul(argv[++i], NULL, 10);
-      if (idx >= PIANO_MAX_ENTRIES) return fail("--show requires entry index 0..5");
+      uint32_t idx = 0;
+      if (parse_u32_strict(argv[++i], 10, &idx) != 0 || idx >= PIANO_MAX_ENTRIES)
+        return fail("--show requires entry index 0..5");
       show_bits |= (1u << idx);
     } else if (!strcmp(argv[i], "--usb-charger") && i + 1 < argc) {
       const char *v = argv[++i];
@@ -385,25 +410,48 @@ int main(int argc, char **argv) {
 
   if (writing) {
     op_progress(25, "已定位 PIANO-NEXTv1 请求页 (offset 0x%" PRIx64 ", seq=%" PRIu64 ")", offset, sequence);
-    uint32_t new_target = chosen;
+    unsigned new_default = PianoBootRequestDefaultEntry(chosen, meta.EntryCount);
+    unsigned new_timeout = PianoBootRequestTimeoutSec(chosen, flags);
     if (target_arg) {
-      if (resolve_target_arg(target_arg, &meta, &new_target) != 0) {
+      uint32_t parsed_t = 0;
+      if (resolve_target_arg(target_arg, &meta, &parsed_t) != 0) {
         close(fd);
         return fail("requested --target does not match 'menu', 'entry:0..N', or any installed OS name");
       }
+      new_default = PianoBootRequestDefaultEntry(parsed_t, meta.EntryCount);
+      if (timeout_arg < 0) {
+        new_timeout = (parsed_t == PIANO_BOOT_REQUEST_MENU) ? PIANO_BOOT_TIMEOUT_DEFAULT_SEC : 0u;
+      }
+    }
+    if (timeout_arg >= 0) {
+      new_timeout = (unsigned)timeout_arg;
     }
     uint32_t valid_bits = ((1u << meta.EntryCount) - 1u) & ~1u;
     uint32_t new_hidden = have_hidden_mask ? (set_hidden_mask & valid_bits) : hidden;
     new_hidden = (new_hidden | (hide_bits & valid_bits)) & ~(show_bits & valid_bits) & ~1u;
-    uint32_t new_flags = flags;
-    if (usb_charger_arg == 1) new_flags |= PIANO_BOOT_REQ_FLAG_USB_CHARGER;
-    else if (usb_charger_arg == 0) new_flags &= ~PIANO_BOOT_REQ_FLAG_USB_CHARGER;
-    new_flags &= PIANO_BOOT_REQ_FLAG_MASK;
+    int default_is_hidden = (new_default > 0u) &&
+      (((new_hidden & (1u << new_default)) != 0u) ||
+       ((meta.Entries[new_default].Flags & PIANO_EF_HIDDEN) != 0u));
+    if (default_is_hidden) {
+      close(fd);
+      if (target_arg && !(hide_bits & (1u << new_default)) && !have_hidden_mask) {
+        return fail("cannot set a hidden entry as default boot target (unhide it first)");
+      }
+      return fail("cannot hide the current default boot entry (switch default target first)");
+    }
+    uint32_t base_flags = flags & PIANO_BOOT_REQ_FLAG_USB_CHARGER;
+    if (usb_charger_arg == 1) base_flags |= PIANO_BOOT_REQ_FLAG_USB_CHARGER;
+    else if (usb_charger_arg == 0) base_flags &= ~PIANO_BOOT_REQ_FLAG_USB_CHARGER;
+
+    unsigned new_target_u = 0u;
+    uint32_t new_flags = 0u;
+    PianoBootRequestNormalize(new_default, new_timeout, base_flags, &new_target_u, &new_flags);
+    uint32_t new_target = (uint32_t)new_target_u;
 
     if (sequence == UINT64_MAX) { close(fd); return fail("sequence exhausted"); }
     unsigned page = !recs[0].valid ? 0u : !recs[1].valid ? 1u : (recs[0].sequence <= recs[1].sequence ? 0u : 1u);
-    op_progress(60, "原子写入 ping-pong 页 #%u (target=%u, hidden_mask=0x%x, flags=0x%x, seq=%" PRIu64 ")...",
-                page, new_target, new_hidden, new_flags, sequence + 1u);
+    op_progress(60, "原子写入 ping-pong 页 #%u (default=%u, timeout=%us, hidden_mask=0x%x, flags=0x%x, seq=%" PRIu64 ")...",
+                page, new_default, new_timeout, new_hidden, new_flags, sequence + 1u);
     unsigned char expected[PAGE], verify[PAGE];
     memcpy(expected, recs[page].page, PAGE);
     memset(expected, 0, 64);
@@ -456,15 +504,19 @@ int main(int argc, char **argv) {
   close(fd);
 
   if (!rc) {
-    char gen_hex[33], tname[20];
+    char gen_hex[33], tname[20], def_name[20];
     for (unsigned i = 0; i < 16; ++i) snprintf(gen_hex + i * 2, 3, "%02x", gen[i]);
     target_to_lower_name(chosen, &meta, tname);
+    unsigned def_idx = PianoBootRequestDefaultEntry(chosen, meta.EntryCount);
+    unsigned boot_timeout = PianoBootRequestTimeoutSec(chosen, flags);
+    target_to_lower_name(def_idx + 1u, &meta, def_name);
     printf("{\"wrapped\":true,\"format\":\"PIANO-MULTIv2\",\"entry_count\":%u,"
            "\"hidden_mask\":%u,\"usb_charger_mode\":%s,\"target\":%u,\"target_name\":\"%s\","
+           "\"default_entry\":%u,\"default_entry_name\":\"%s\",\"boot_timeout_sec\":%u,"
            "\"sequence\":%" PRIu64 ",\"request_pages_offset\":%" PRIu64 ",\"container_bytes\":%" PRIu64
            ",\"generation\":\"%s\"",
            meta.EntryCount, hidden, (flags & PIANO_BOOT_REQ_FLAG_USB_CHARGER) ? "true" : "false",
-           chosen, tname, sequence, offset, meta.ContainerBytes, gen_hex);
+           chosen, tname, def_idx, def_name, boot_timeout, sequence, offset, meta.ContainerBytes, gen_hex);
     if (have_payload_cmp) {
       printf(",\"same_selector\":%s,\"same_pogo\":%s,\"same_core\":%s",
              same_selector ? "true" : "false",

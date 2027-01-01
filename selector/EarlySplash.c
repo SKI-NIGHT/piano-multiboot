@@ -1247,8 +1247,9 @@ static void DissolveXiaomiSplashFrame(const uint32_t *SplashSrc, uint32_t T255) 
 
 #define CARD_ENTER_SLIDE 88
 
-/* Phase 2 Transition: Staggered 2-card rise + header/footer fade-in at ElapMs in [0..260]. */
+/* Phase 2 Transition: Staggered card rise + header/footer fade-in at ElapMs in [0..260]. */
 static void RenderDockEntranceStep(unsigned ActiveSlot, int KbdState, int HaveKeys,
+                                   unsigned ShownSec, int StartPaused,
                                    uint32_t ElapMs, int PushHw) {
   /* Header & status pill fade in over 0..150 ms */
   uint32_t HdrRaw = (ElapMs >= 150U) ? 255U : (ElapMs * 255U) / 150U;
@@ -1256,7 +1257,7 @@ static void RenderDockEntranceStep(unsigned ActiveSlot, int KbdState, int HaveKe
   DrawHeaderRegionAlpha(GET_BACKBUF(), HdrA, PushHw);
   DrawStatusPillAlpha(KbdState, HdrA, PushHw);
 
-  /* 2 OS Dock cards rise smoothly with 45 ms left-to-right stagger (175 ms each) */
+  /* OS Dock cards rise smoothly with 45 ms left-to-right stagger (175 ms each) */
   for (unsigned Slot = 0; Slot < CARD_COUNT; ++Slot) {
     uint32_t Delay = Slot * 45U;
     uint32_t LocalT = 0U;
@@ -1272,11 +1273,217 @@ static void RenderDockEntranceStep(unsigned ActiveSlot, int KbdState, int HaveKe
   /* Bottom countdown, center-expanding progress bar & footer hints over 80..260 ms */
   uint32_t BotRaw = (ElapMs <= 80U) ? 0U : (ElapMs >= 260U ? 255U : ((ElapMs - 80U) * 255U) / 180U);
   uint32_t BotE = EaseOutCubic255(BotRaw);
-  DrawCountdownTextAlpha(ActiveSlot, BOOT_TIMEOUT_SEC, 0, 0, BotE, PushHw);
-  DrawProgressBarAlpha(SlotAccent(ActiveSlot), 1000U, BotE, BotE, PushHw);
-  DrawFooterHintsAlpha(KbdState == PIANO_POGO_STATE_READY, HaveKeys, 0, BotE, PushHw);
+  DrawCountdownTextAlpha(ActiveSlot, ShownSec, StartPaused, 0, BotE, PushHw);
+  DrawProgressBarAlpha(StartPaused ? 0xF59E0BU : SlotAccent(ActiveSlot), 1000U, BotE, BotE, PushHw);
+  DrawFooterHintsAlpha(KbdState == PIANO_POGO_STATE_READY, HaveKeys, StartPaused, BotE, PushHw);
 }
 #endif
+
+/* ============================================================================
+ * Mac-Style Continuous Power-Key Hold Overlay (0s Direct Boot Mode)
+ * ============================================================================ */
+#define HOLD_STRIP_X            640
+#define HOLD_STRIP_Y            1620
+#define HOLD_STRIP_W            1920
+#define HOLD_STRIP_H            192
+#define POWER_HOLD_DEBOUNCE_MS  250U
+#define POWER_HOLD_TOTAL_MS     1500U
+#define POWER_HOLD_VISUAL_MS    (POWER_HOLD_TOTAL_MS - POWER_HOLD_DEBOUNCE_MS)
+#define POWER_HOLD_FADE_MS      160U
+
+static void RestoreHoldStripToBack(const uint32_t *SavedStrip) {
+  uint32_t *Back = GET_BACKBUF();
+  for (int32_t R = 0; R < HOLD_STRIP_H; ++R) {
+    uint32_t *D = Back + (size_t)(HOLD_STRIP_Y + R) * FRAME_WIDTH + (size_t)HOLD_STRIP_X;
+    const uint32_t *S = SavedStrip + (size_t)R * (size_t)HOLD_STRIP_W;
+    for (int32_t C = 0; C < HOLD_STRIP_W; ++C) D[C] = S[C];
+  }
+}
+
+static void SaveHoldStripFromHw(uint32_t *SavedStrip) {
+  const uint32_t *Hw = GET_HW_FB();
+  for (int32_t R = 0; R < HOLD_STRIP_H; ++R) {
+    const uint32_t *S = Hw + (size_t)(HOLD_STRIP_Y + R) * FRAME_WIDTH + (size_t)HOLD_STRIP_X;
+    uint32_t *D = SavedStrip + (size_t)R * (size_t)HOLD_STRIP_W;
+    for (int32_t C = 0; C < HOLD_STRIP_W; ++C) D[C] = S[C];
+  }
+}
+
+static void DrawPowerHoldFrame(const uint32_t *SavedStrip, unsigned Permille,
+                               uint32_t Alpha, int Done, int PushHw) {
+  RestoreHoldStripToBack(SavedStrip);
+  if (Alpha > 0U) {
+    UI_CANVAS Cv = { GET_BACKBUF(), (int32_t)FRAME_WIDTH, (int32_t)FRAME_WIDTH, (int32_t)FRAME_HEIGHT, 0 };
+    const char *Msg = Done ? "LOADING BOOT MENU..." : "CONTINUE HOLDING FOR BOOT MENU";
+    uint32_t TxtCol = Done ? 0xE0F2FEU : 0xCBD5E1U;
+    DrawTextCentered(&Cv, Msg, (int32_t)FRAME_WIDTH / 2, 1662, 28,
+                     Done ? STROKE_SEMIBOLD(28) : STROKE_MEDIUM(28), TRACK_NORMAL, TxtCol, Alpha);
+
+    const int32_t BarW = 880, BarH = 8;
+    const int32_t BarX = ((int32_t)FRAME_WIDTH - BarW) / 2;
+    const int32_t BarY = 1728;
+    DrawPill(&Cv, BarX, BarY, BarW, BarH, 4, 0x1E293BU, (215U * Alpha) / 255U, 0, 0, 0);
+    if (Permille > 1000U) Permille = 1000U;
+    int32_t FillW = (int32_t)((Permille * (uint32_t)BarW) / 1000U);
+    if (FillW >= 8) {
+      DrawRoundedRect(&Cv, BarX, BarY, FillW, BarH, 4,
+                      0x7DD3FCU, 0x38BDF8U, Alpha,
+                      0, 0, 0, 0, 10, 0x38BDF8U, (85U * Alpha) / 255U);
+    }
+  }
+  if (PushHw) {
+    CopyBufRect(GET_HW_FB(), GET_BACKBUF(), HOLD_STRIP_X, HOLD_STRIP_Y, HOLD_STRIP_W, HOLD_STRIP_H);
+  }
+}
+
+void PianoEarlyRenderPowerHoldPreview(unsigned Permille, int Done) {
+  uint32_t *Saved = GET_SPRITES();
+  SaveHoldStripFromHw(Saved);
+  DrawPowerHoldFrame(Saved, Permille, 255U, Done, 1);
+}
+
+#ifdef PIANO_HOST_FRAME_PTR
+void PianoEarlyRestorePowerHoldPreview(void) {
+  RestoreHoldStripToBack(GET_SPRITES());
+  CopyBufRect(GET_HW_FB(), GET_BACKBUF(), HOLD_STRIP_X, HOLD_STRIP_Y, HOLD_STRIP_W, HOLD_STRIP_H);
+}
+#endif
+
+#if defined(__aarch64__) && !defined(PIANO_HOST_FRAME_PTR)
+static uint32_t PowerHoldFadeAlpha(uint64_t Elap, uint64_t FadeTicks) {
+  uint32_t Raw = (Elap >= FadeTicks) ? 255U : (40U + (uint32_t)((Elap * 215ULL) / FadeTicks));
+  return EaseOutCubic255(Raw);
+}
+#endif
+
+int PianoEarlyConfirmPowerHold(const void *Fdt, uint64_t SelectorStart, uint64_t SelectorBytes,
+                               const uint8_t *PogoFwLz4, size_t PogoFwLz4Bytes,
+                               PIANO_EARLY_POGO *PogoOut, PIANO_EARLY_MMU_STATE *MmuOut) {
+#if defined(__aarch64__) && !defined(PIANO_HOST_FRAME_PTR)
+  if (PogoOut) memset(PogoOut, 0, sizeof(*PogoOut));
+  if (MmuOut) memset(MmuOut, 0, sizeof(*MmuOut));
+  PIANO_EARLY_KEYS Keys;
+  uint8_t KeyBits = 0;
+  if (!PianoEarlyKeysStart(Fdt, &Keys)) return 0;
+  if (!PianoEarlyKeysSample(&Keys, &KeyBits) && !PianoEarlyKeysSample(&Keys, &KeyBits)) return 0;
+  /* Strict single-key guard: only Power held, neither Vol+ nor Vol- pressed */
+  if (KeyBits != PIANO_EARLY_KEY_POWER) return 0;
+
+  uint64_t Freq = PianoEarlyFrequency();
+  if (Freq < 1000000ULL || Freq > 2000000000ULL) return 0;
+
+  /* Phase 0 (0..250 ms): silent debounce without touching display, MMU, or Pogo.
+   * Filters slow power-button release on cold boot with zero screen flicker. */
+  uint64_t StartTick     = PianoEarlyCounter();
+  uint64_t DebounceTicks = (Freq * (uint64_t)POWER_HOLD_DEBOUNCE_MS) / 1000ULL;
+  uint64_t TotalTicks    = (Freq * (uint64_t)POWER_HOLD_TOTAL_MS) / 1000ULL;
+  uint64_t VisualTicks   = TotalTicks - DebounceTicks;
+  uint64_t FadeTicks     = (Freq * (uint64_t)POWER_HOLD_FADE_MS) / 1000ULL;
+  uint64_t VisStart      = StartTick + DebounceTicks;
+  uint64_t FrameStep     = Freq / 60ULL;
+  uint64_t LastSample    = StartTick;
+  uint64_t SampleStep    = Freq / 100ULL;
+  PIANO_POWER_HOLD_SM HoldSm = { 0, 0, 0 };
+  unsigned Permille = 0;
+
+  for (;;) {
+    uint64_t Now = PianoEarlyCounter();
+    int Healthy = (HoldSm.BadKeyStreak == 0U && HoldSm.ReadFailStreak == 0U);
+    if (Now - LastSample >= SampleStep || (Healthy && Now - StartTick >= DebounceTicks)) {
+      LastSample = Now;
+      int Ok = PianoEarlyKeysSample(&Keys, &KeyBits);
+      if (!Ok) Ok = PianoEarlyKeysSample(&Keys, &KeyBits);
+      int St = PianoPowerHoldStep(&HoldSm, Now - StartTick, DebounceTicks, TotalTicks, Ok, KeyBits, &Permille);
+      if (St == PIANO_HOLD_ABORT) return 0;
+      if (St == PIANO_HOLD_DRAW || St == PIANO_HOLD_CONFIRM) break;
+    }
+    __asm__ volatile("yield");
+  }
+
+  /* Phase 1 (250..1500 ms): enable 1:1 MMU, immediately push first visible prompt frame
+   * (alpha floor 40/255 so the prompt appears right at 250 ms), then start non-blocking
+   * WN8030 magnetic keyboard pre-initialization overlapping the anchored 1250 ms hold bar. */
+  PIANO_EARLY_MMU_STATE Mmu = {0};
+  int Drawing = 0;
+  uint32_t *SavedStrip = GET_SPRITES();
+  uint64_t LastFrame = 0;
+  if (CanDraw(Fdt)) {
+    PianoUiTryEnableMmu(&Mmu, Fdt, SelectorStart);
+    if (Mmu.Enabled) {
+      SaveHoldStripFromHw(SavedStrip);
+      Drawing = 1;
+      uint64_t Now0 = PianoEarlyCounter();
+      uint64_t Elap0 = (Now0 > VisStart) ? (Now0 - VisStart) : 0ULL;
+      unsigned P0 = (Elap0 >= VisualTicks) ? 1000U : (unsigned)((Elap0 * 1000ULL) / VisualTicks);
+      DrawPowerHoldFrame(SavedStrip, P0, PowerHoldFadeAlpha(Elap0, FadeTicks), 0, 1);
+      LastFrame = Now0;
+    }
+  }
+
+  int PogoStarted = 0;
+  if (PogoOut && PogoFwLz4 && PogoFwLz4Bytes) {
+    PianoEarlyPogoStart(PogoOut, PogoFwLz4, PogoFwLz4Bytes, Freq);
+    PogoStarted = 1;
+  }
+
+  int Confirmed = 0;
+  for (;;) {
+    uint64_t Now = PianoEarlyCounter();
+    int Healthy = (HoldSm.BadKeyStreak == 0U && HoldSm.ReadFailStreak == 0U);
+    if (Now - LastSample >= SampleStep || (Healthy && Now - StartTick >= TotalTicks)) {
+      LastSample = Now;
+      int Ok = PianoEarlyKeysSample(&Keys, &KeyBits);
+      if (!Ok) Ok = PianoEarlyKeysSample(&Keys, &KeyBits);
+      int St = PianoPowerHoldStep(&HoldSm, Now - StartTick, DebounceTicks, TotalTicks, Ok, KeyBits, &Permille);
+      if (St == PIANO_HOLD_ABORT) {
+        Confirmed = 0;
+        break;
+      }
+      if (St == PIANO_HOLD_CONFIRM) {
+        Confirmed = 1;
+        break;
+      }
+    }
+    if (PogoStarted) {
+      (void)PianoEarlyPogoPoll(PogoOut, Now);
+    }
+    if (Drawing && (!LastFrame || Now - LastFrame >= FrameStep)) {
+      LastFrame = Now;
+      uint64_t Elap = (Now > VisStart) ? (Now - VisStart) : 0ULL;
+      unsigned BarP = (Elap >= VisualTicks) ? 1000U : (unsigned)((Elap * 1000ULL) / VisualTicks);
+      DrawPowerHoldFrame(SavedStrip, BarP, PowerHoldFadeAlpha(Elap, FadeTicks), 0, 1);
+    }
+    __asm__ volatile("yield");
+  }
+
+  if (!Confirmed && PogoStarted) {
+    /* User released Power early: cleanly power down WN8030 & restore TLMM before booting */
+    PianoEarlyPogoStop(PogoOut);
+  }
+
+  if (Drawing) {
+    if (Confirmed) {
+      /* Instant unmistakable completion cue; keep 1:1 MMU alive across handoff to PianoEarlyChoose */
+      DrawPowerHoldFrame(SavedStrip, 1000U, 255U, 1, 1);
+      if (MmuOut) {
+        *MmuOut = Mmu;
+      } else {
+        PianoEarlyMmuDisable(&Mmu, SelectorStart, SelectorBytes, PIANO_UI_CLEAN_START, PIANO_UI_CLEAN_BYTES);
+      }
+    } else {
+      /* Released early (or combo key pressed): restore pixel-exact clean Xiaomi splash */
+      RestoreHoldStripToBack(SavedStrip);
+      CopyBufRect(GET_HW_FB(), GET_BACKBUF(), HOLD_STRIP_X, HOLD_STRIP_Y, HOLD_STRIP_W, HOLD_STRIP_H);
+      PianoEarlyMmuDisable(&Mmu, SelectorStart, SelectorBytes, PIANO_UI_CLEAN_START, PIANO_UI_CLEAN_BYTES);
+    }
+  }
+  return Confirmed;
+#else
+  (void)Fdt; (void)SelectorStart; (void)SelectorBytes;
+  (void)PogoFwLz4; (void)PogoFwLz4Bytes; (void)PogoOut; (void)MmuOut;
+  return 0;
+#endif
+}
 
 /* ============================================================================
  * Host-Exported Preview Renderers (Exact Same Pipeline as Real Device!)
@@ -1303,58 +1510,111 @@ void PianoEarlyRenderPreviewMeta(const PIANO_MULTI_META *Meta, uint32_t HiddenMa
 
 unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
                           uint32_t HiddenMask, unsigned DefaultEntryIdx,
+                          unsigned TimeoutSecArg, int StartPaused,
                           uint64_t SelectorStart, uint64_t SelectorBytes,
-                          const uint8_t *PogoFwLz4, size_t PogoFwLz4Bytes) {
+                          const uint8_t *PogoFwLz4, size_t PogoFwLz4Bytes,
+                          PIANO_EARLY_POGO *PreinitPogo,
+                          PIANO_EARLY_MMU_STATE *PreinitMmu) {
   ConfigureLayoutFromMeta(Meta, HiddenMask);
   unsigned ActiveSlot = EntryIdxToSlot(DefaultEntryIdx);
   unsigned NormalizedDefault = SlotToEntryIdx(ActiveSlot);
 #if defined(__aarch64__) && !defined(PIANO_HOST_FRAME_PTR)
-  if (!CanDraw(Fdt)) return NormalizedDefault;
+  if (!CanDraw(Fdt)) {
+    if (PreinitPogo && PreinitPogo->RailsOn) PianoEarlyPogoStop(PreinitPogo);
+    if (PreinitMmu && PreinitMmu->Enabled) {
+      PianoEarlyMmuDisable(PreinitMmu, SelectorStart, SelectorBytes, PIANO_UI_CLEAN_START, PIANO_UI_CLEAN_BYTES);
+      PreinitMmu->Enabled = 0;
+    }
+    return NormalizedDefault;
+  }
   uint64_t Freq = PianoEarlyFrequency();
-  if (Freq < 1000000ULL || Freq > 2000000000ULL) return NormalizedDefault;
+  if (Freq < 1000000ULL || Freq > 2000000000ULL) {
+    if (PreinitPogo && PreinitPogo->RailsOn) PianoEarlyPogoStop(PreinitPogo);
+    if (PreinitMmu && PreinitMmu->Enabled) {
+      PianoEarlyMmuDisable(PreinitMmu, SelectorStart, SelectorBytes, PIANO_UI_CLEAN_START, PIANO_UI_CLEAN_BYTES);
+      PreinitMmu->Enabled = 0;
+    }
+    return NormalizedDefault;
+  }
 
-  /* 1. Enable temporary EL1 1:1 identity MMU (exact AuxLoader.c proven 4-entry L1) */
+  /* 1. Reuse live 1:1 EL1 MMU handed off from Power-Hold, or enable it fresh */
   PIANO_EARLY_MMU_STATE Mmu = {0};
-  PianoUiTryEnableMmu(&Mmu, Fdt, SelectorStart);
-  if (!Mmu.Enabled) return NormalizedDefault;
+  if (PreinitMmu && PreinitMmu->Enabled) {
+    Mmu = *PreinitMmu;
+    PreinitMmu->Enabled = 0;
+  } else {
+    PianoUiTryEnableMmu(&Mmu, Fdt, SelectorStart);
+  }
+  if (!Mmu.Enabled) {
+    if (PreinitPogo && PreinitPogo->RailsOn) PianoEarlyPogoStop(PreinitPogo);
+    return NormalizedDefault;
+  }
 
-  /* 2. Initialize physical keys (SPMI) & start WN8030 power-up BEFORE entrance animation */
+  /* 2. Initialize physical keys (SPMI) & reuse or start WN8030 bring-up BEFORE sprite baking */
   PIANO_EARLY_KEYS Keys;
   uint8_t Stable = 0, Candidate = 0, NowKey = 0;
   int HaveKeys = PianoEarlyKeysStart(Fdt, &Keys);
-  if (HaveKeys && !PianoEarlyKeysSample(&Keys, &Stable)) HaveKeys = 0;
+  if (HaveKeys && !PianoEarlyKeysSample(&Keys, &Stable) && !PianoEarlyKeysSample(&Keys, &Stable)) {
+    Stable = 0;
+  }
   Candidate = Stable;
 
-  PIANO_EARLY_POGO Pogo;
+  PIANO_EARLY_POGO LocalPogo;
+  PIANO_EARLY_POGO *Pogo = PreinitPogo ? PreinitPogo : &LocalPogo;
   uint64_t PogoStartTick = PianoEarlyCounter();
-  PianoEarlyPogoStart(&Pogo, PogoFwLz4, PogoFwLz4Bytes, Freq);
+  if (!PreinitPogo || (!PreinitPogo->RailsOn && PreinitPogo->Step == 0 && !PreinitPogo->FailStep)) {
+    PianoEarlyPogoStart(Pogo, PogoFwLz4, PogoFwLz4Bytes, Freq);
+  } else if (Pogo->StartTick) {
+    PogoStartTick = Pogo->StartTick;
+  }
 
-  /* 3. Silently pre-bake Nx2 card sprites while Xiaomi first splash stays rock-solid on screen */
+  /* 3. Silently pre-bake Nx2 card sprites while advancing WN8030 asynchronously in parallel */
   uint32_t CurFocus[MAX_CARDS];
   uint32_t StartFocus[MAX_CARDS];
   for (unsigned I = 0; I < MAX_CARDS; ++I) { CurFocus[I] = 0U; StartFocus[I] = 0U; }
   CurFocus[ActiveSlot] = 255U;
   StartFocus[ActiveSlot] = 255U;
 
+  unsigned PendingPogoEv = PIANO_POGO_EV_NONE;
   for (unsigned I = 0; I < CARD_COUNT; ++I) {
     BakeCardSprite(I, 0);
+    unsigned Ev0 = PianoEarlyPogoPoll(Pogo, PianoEarlyCounter());
+    if (Ev0 != PIANO_POGO_EV_NONE && PendingPogoEv == PIANO_POGO_EV_NONE) PendingPogoEv = Ev0;
     BakeCardSprite(I, 1);
+    unsigned Ev1 = PianoEarlyPogoPoll(Pogo, PianoEarlyCounter());
+    if (Ev1 != PIANO_POGO_EV_NONE && PendingPogoEv == PIANO_POGO_EV_NONE) PendingPogoEv = Ev1;
   }
 
-  CopyBufRect(GET_BACKBUF(), GET_HW_FB(), 0, 0, (int32_t)FRAME_WIDTH, (int32_t)FRAME_HEIGHT);
+  /* Power-Hold (StartPaused == 1) skips both Prewarm and 440 ms intro animation AND avoids
+   * the 27.3 MiB Non-Cacheable framebuffer readback that is only needed for dissolve. */
+  int SkipIntro = (StartPaused || PendingPogoEv != PIANO_POGO_EV_NONE) ? 1 : 0;
+  int KeySkipIntro = 0;
+  if (!SkipIntro) {
+    CopyBufRect(GET_BACKBUF(), GET_HW_FB(), 0, 0, (int32_t)FRAME_WIDTH, (int32_t)FRAME_HEIGHT);
+    unsigned Ev = PianoEarlyPogoPoll(Pogo, PianoEarlyCounter());
+    if (Ev != PIANO_POGO_EV_NONE && PendingPogoEv == PIANO_POGO_EV_NONE) {
+      PendingPogoEv = Ev;
+      SkipIntro = 1;
+    }
+  }
 
-  /* Silent pre-warm while Xiaomi bootloader logo remains on screen (capped at 2.5 s) */
-  int SkipIntro = 0;
-  unsigned PendingPogoEv = PIANO_POGO_EV_NONE;
-  uint64_t PrewarmDeadline = PogoStartTick + (Freq * 2500ULL) / 1000ULL;
-  while (Pogo.State == PIANO_POGO_STATE_SYNC) {
+  /* Silent pre-warm while Xiaomi bootloader logo remains on screen (capped at 2.2 s) so that
+   * even short 1s/2s boot timeouts start with the magnetic keyboard already READY (or cleanly
+   * marked OFF when detached). Exits immediately on READY, OFF, or any physical key press;
+   * skipped when StartPaused is set (Power-Hold already pre-initialized Pogo for 1.25 s). */
+  uint64_t PrewarmDeadline = PogoStartTick + (Freq * 2200ULL) / 1000ULL;
+  while (!StartPaused && !SkipIntro && Pogo->State == PIANO_POGO_STATE_SYNC) {
     uint64_t Now = PianoEarlyCounter();
     if (Now >= PrewarmDeadline) break;
-    if (HaveKeys && PianoEarlyKeysSample(&Keys, &NowKey) && NowKey != Stable) {
-      SkipIntro = 1;
-      break;
+    if (HaveKeys && PianoEarlyKeysSample(&Keys, &NowKey)) {
+      if ((NowKey & (uint8_t)~Stable) != 0U) {
+        SkipIntro = 1;
+        KeySkipIntro = 1;
+        break;
+      }
+      Stable &= NowKey;
     }
-    unsigned Ev = PianoEarlyPogoPoll(&Pogo, Now);
+    unsigned Ev = PianoEarlyPogoPoll(Pogo, Now);
     if (Ev != PIANO_POGO_EV_NONE) {
       PendingPogoEv = Ev;
       SkipIntro = 1;
@@ -1363,9 +1623,11 @@ unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
     __asm__ volatile("yield");
   }
 
-  int LastKbdState = Pogo.State;
-  int Paused = 0;
-  unsigned TimeoutSec = BOOT_TIMEOUT_SEC;
+  int LastKbdState = Pogo->State;
+  int Paused = StartPaused ? 1 : 0;
+  unsigned TimeoutSec = (TimeoutSecArg > 0U && TimeoutSecArg <= PIANO_BOOT_TIMEOUT_MAX_SEC)
+                          ? TimeoutSecArg : BOOT_TIMEOUT_SEC;
+  unsigned InteractTimeoutSec = (TimeoutSec < 3U) ? 3U : TimeoutSec;
   unsigned ShownSec = TimeoutSec;
   uint64_t FrameStep = Freq / 60ULL;
 
@@ -1376,12 +1638,16 @@ unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
     uint64_t IntroLast = 0;
     for (;;) {
       uint64_t Now = PianoEarlyCounter();
-      if (HaveKeys && PianoEarlyKeysSample(&Keys, &NowKey) && NowKey != Stable) {
-        SkipIntro = 1;
-        break;
+      if (HaveKeys && PianoEarlyKeysSample(&Keys, &NowKey)) {
+        if ((NowKey & (uint8_t)~Stable) != 0U) {
+          SkipIntro = 1;
+          KeySkipIntro = 1;
+          break;
+        }
+        Stable &= NowKey;
       }
-      unsigned Ev = PianoEarlyPogoPoll(&Pogo, Now);
-      LastKbdState = Pogo.State;
+      unsigned Ev = PianoEarlyPogoPoll(Pogo, Now);
+      LastKbdState = Pogo->State;
       if (Ev != PIANO_POGO_EV_NONE) {
         PendingPogoEv = Ev;
         SkipIntro = 1;
@@ -1411,12 +1677,16 @@ unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
     uint64_t IntroLast = 0;
     for (;;) {
       uint64_t Now = PianoEarlyCounter();
-      if (HaveKeys && PianoEarlyKeysSample(&Keys, &NowKey) && NowKey != Stable) {
-        SkipIntro = 1;
-        break;
+      if (HaveKeys && PianoEarlyKeysSample(&Keys, &NowKey)) {
+        if ((NowKey & (uint8_t)~Stable) != 0U) {
+          SkipIntro = 1;
+          KeySkipIntro = 1;
+          break;
+        }
+        Stable &= NowKey;
       }
-      unsigned Ev = PianoEarlyPogoPoll(&Pogo, Now);
-      LastKbdState = Pogo.State;
+      unsigned Ev = PianoEarlyPogoPoll(Pogo, Now);
+      LastKbdState = Pogo->State;
       if (Ev != PIANO_POGO_EV_NONE) {
         PendingPogoEv = Ev;
         SkipIntro = 1;
@@ -1424,44 +1694,49 @@ unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
       }
       uint64_t Elap = Now - RiseStart;
       if (Elap >= RiseDur) {
-        RenderDockEntranceStep(ActiveSlot, LastKbdState, HaveKeys, 260U, 1);
+        RenderDockEntranceStep(ActiveSlot, LastKbdState, HaveKeys, ShownSec, Paused, 260U, 1);
         break;
       }
       if (!IntroLast || Now - IntroLast >= FrameStep) {
         IntroLast = Now;
         uint32_t ElapMs = (uint32_t)((Elap * 260ULL) / RiseDur);
-        RenderDockEntranceStep(ActiveSlot, LastKbdState, HaveKeys, ElapMs, 1);
+        RenderDockEntranceStep(ActiveSlot, LastKbdState, HaveKeys, ShownSec, Paused, ElapMs, 1);
       }
       __asm__ volatile("yield");
     }
   }
 
-  /* If user pressed a key during pre-warm/intro, snap immediately to final crisp frame */
+  /* If user pressed a key or entered via Power-Hold, snap immediately to final crisp frame */
   if (SkipIntro) {
-    LastKbdState = Pogo.State;
+    LastKbdState = Pogo->State;
     DrawStaticBackgroundAndHeader(GET_BACKBUF());
     DrawStatusPill(LastKbdState, 0);
     for (unsigned I = 0; I < CARD_COUNT; ++I) CompositeCardSlot(I, CurFocus[I], 0);
-    DrawCountdownText(ActiveSlot, ShownSec, 0, 0, 0);
-    DrawProgressBar(SlotAccent(ActiveSlot), 1000U, 0);
-    DrawFooterHints(LastKbdState == PIANO_POGO_STATE_READY, HaveKeys, 0, 0);
+    DrawCountdownText(ActiveSlot, ShownSec, Paused, 0, 0);
+    DrawProgressBar(Paused ? 0xF59E0BU : SlotAccent(ActiveSlot), 1000U, 0);
+    DrawFooterHints(LastKbdState == PIANO_POGO_STATE_READY, HaveKeys, Paused, 0);
     CopyBufRect(GET_HW_FB(), GET_BACKBUF(), 0, 0, (int32_t)FRAME_WIDTH, (int32_t)FRAME_HEIGHT);
   }
   gChooserRendered = CHOOSER_RENDERED;
-  if (Pogo.State == PIANO_POGO_STATE_READY) Pogo.JustAttached = 0;
+  if (Pogo->State == PIANO_POGO_STATE_READY) Pogo->JustAttached = 0;
+
+  /* Resync debounce candidate with post-intro Stable state so fast clicks right after
+   * releasing Power during intro are never swallowed. */
+  Candidate = Stable;
+  unsigned Samples = 0;
+  unsigned KeyFailCount = 0;
+  int KeysWarned = 0;
 
   uint64_t StartTick   = PianoEarlyCounter();
   uint64_t TimeoutSpan = Freq * (uint64_t)TimeoutSec;
   uint64_t Deadline    = StartTick + TimeoutSpan;
-  uint64_t KbdGraceEnd = StartTick + (Freq * 1500ULL) / 1000ULL;
-  uint64_t LastKeyPoll = StartTick;
+  uint64_t LastKeyPoll = KeySkipIntro ? (StartTick - Freq / 50ULL) : StartTick;
   uint64_t LastFrame   = StartTick;
   uint64_t PowerDown   = 0;
   uint64_t RepeatTick  = 0;
   uint8_t  RepeatKey   = 0;
-  unsigned Samples     = 0;
   int      ChordLatch  = 0;
-  int      ExtendedKbd = (Pogo.State == PIANO_POGO_STATE_READY);
+  int      ExtendedKbd = (Pogo->State == PIANO_POGO_STATE_READY);
   int      Confirmed   = 0;
 
   /* 170 ms smooth Ease-Out transition state */
@@ -1473,11 +1748,6 @@ unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
 
   for (;;) {
     uint64_t Now = PianoEarlyCounter();
-    /* Brief safety grace only if keyboard is still syncing past the 2.5 s splash pre-warm */
-    if (!Paused && Pogo.State == PIANO_POGO_STATE_SYNC && Now < KbdGraceEnd &&
-        (Deadline < Now + Freq)) {
-      Deadline = Now + Freq;
-    }
     if (!Paused && Now >= Deadline) break;
 
     int NeedSelect = 0;
@@ -1487,18 +1757,22 @@ unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
     /* A. Poll async Nanosic WN8030 magnetic keyboard (consume any intro key first) */
     unsigned PogoEv = PendingPogoEv;
     PendingPogoEv = PIANO_POGO_EV_NONE;
-    if (PogoEv == PIANO_POGO_EV_NONE) PogoEv = PianoEarlyPogoPoll(&Pogo, Now);
-    if (Pogo.State != LastKbdState) {
-      LastKbdState = Pogo.State;
+    if (PogoEv == PIANO_POGO_EV_NONE) PogoEv = PianoEarlyPogoPoll(Pogo, Now);
+    if (Pogo->State != LastKbdState) {
+      LastKbdState = Pogo->State;
       DrawStatusPill(LastKbdState, 1);
-      DrawFooterHints(LastKbdState == PIANO_POGO_STATE_READY, HaveKeys, Paused, 1);
+      DrawFooterHints(LastKbdState == PIANO_POGO_STATE_READY, HaveKeys && !KeysWarned, Paused, 1);
     }
-    if (Pogo.JustAttached) {
-      Pogo.JustAttached = 0;
+    if (Pogo->JustAttached) {
+      Pogo->JustAttached = 0;
       if (!ExtendedKbd && !Paused) {
         ExtendedKbd = 1;
-        TimeoutSpan = Freq * (uint64_t)BOOT_TIMEOUT_SEC;
-        if (Deadline - Now < TimeoutSpan) Deadline = Now + TimeoutSpan;
+        unsigned KbdGraceSec = (TimeoutSec < 5U) ? TimeoutSec : 5U;
+        uint64_t MinSpan = Freq * (uint64_t)KbdGraceSec;
+        if (Deadline - Now < MinSpan) {
+          TimeoutSpan = MinSpan;
+          Deadline = Now + TimeoutSpan;
+        }
       }
     }
     if (PogoEv == PIANO_POGO_EV_PREV)      { NewSlot = (ActiveSlot + CARD_COUNT - 1U) % CARD_COUNT; NeedSelect = 1; }
@@ -1512,14 +1786,28 @@ unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
     else if (PogoEv == PIANO_POGO_EV_PAUSE){ TogglePause = 1; }
     else if (PogoEv == PIANO_POGO_EV_CONFIRM) { Confirmed = 1; break; }
 
-    /* B. Poll physical buttons (SPMI, 50 Hz debounce + hold auto-repeat + Vol+ & Vol- pause chord) */
-    if (HaveKeys && Now - LastKeyPoll >= Freq / 50ULL) {
+    /* B. Poll physical buttons (SPMI, 50 Hz debounce + hold auto-repeat + Vol+ & Vol- pause chord).
+     * Never permanently disable HaveKeys on transient SPMI timeouts (which would deadlock in Paused mode). */
+    uint64_t KeyPollInt = KeysWarned ? (Freq / 5ULL) : (Freq / 50ULL);
+    if (HaveKeys && Now - LastKeyPoll >= KeyPollInt) {
       LastKeyPoll = Now;
       if (!PianoEarlyKeysSample(&Keys, &NowKey)) {
-        HaveKeys = 0;
-        DrawFooterHints(LastKbdState == PIANO_POGO_STATE_READY, 0, Paused, 1);
+        if (KeyFailCount < 255U) KeyFailCount++;
+        if (!KeysWarned && KeyFailCount >= 10U) {
+          KeysWarned = 1;
+          DrawFooterHints(LastKbdState == PIANO_POGO_STATE_READY, 0, Paused, 1);
+        }
       } else {
-        if (NowKey != Candidate) {
+        KeyFailCount = 0;
+        if (KeysWarned) {
+          KeysWarned = 0;
+          Stable = NowKey;
+          Candidate = NowKey;
+          Samples = 0;
+          PowerDown = 0;
+          RepeatKey = 0;
+          DrawFooterHints(LastKbdState == PIANO_POGO_STATE_READY, 1, Paused, 1);
+        } else if (NowKey != Candidate) {
           Candidate = NowKey;
           Samples = 1;
         } else {
@@ -1546,10 +1834,13 @@ unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
               }
             }
             if (Pressed & PIANO_EARLY_KEY_POWER) PowerDown = Now;
-            if ((Released & PIANO_EARLY_KEY_POWER) && PowerDown &&
-                (Now - PowerDown < Freq) && !(NowKey & BothVol)) {
-              Confirmed = 1;
-              break;
+            if (Released & PIANO_EARLY_KEY_POWER) {
+              int DoConfirm = (PowerDown && (Now - PowerDown < Freq) && !(NowKey & BothVol));
+              PowerDown = 0;
+              if (DoConfirm) {
+                Confirmed = 1;
+                break;
+              }
             }
             Stable = NowKey;
           } else if (RepeatKey && (Stable & RepeatKey) && Now >= RepeatTick) {
@@ -1567,14 +1858,14 @@ unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
     if (TogglePause) {
       Paused = !Paused;
       if (!Paused) {
-        TimeoutSpan = Freq * (uint64_t)BOOT_TIMEOUT_SEC;
+        TimeoutSpan = Freq * (uint64_t)InteractTimeoutSec;
         Deadline = Now + TimeoutSpan;
-        ShownSec = BOOT_TIMEOUT_SEC;
+        ShownSec = InteractTimeoutSec;
       }
       DrawCountdownText(ActiveSlot, ShownSec, Paused, 0, 1);
       DrawProgressBar(Paused ? 0xF59E0BU : CurBarColor,
                       Paused ? 1000U : (unsigned)(((Deadline - Now) * 1000ULL) / TimeoutSpan), 1);
-      DrawFooterHints(LastKbdState == PIANO_POGO_STATE_READY, HaveKeys, Paused, 1);
+      DrawFooterHints(LastKbdState == PIANO_POGO_STATE_READY, HaveKeys && !KeysWarned, Paused, 1);
     }
 
     /* D. Apply Card switch (interruptible smooth Ease-Out transition) */
@@ -1585,9 +1876,9 @@ unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
       Animating = 1;
       AnimStart = Now;
       if (!Paused) {
-        TimeoutSpan = Freq * (uint64_t)BOOT_TIMEOUT_SEC;
+        TimeoutSpan = Freq * (uint64_t)InteractTimeoutSec;
         Deadline = Now + TimeoutSpan;
-        ShownSec = BOOT_TIMEOUT_SEC;
+        ShownSec = InteractTimeoutSec;
       }
       DrawCountdownText(ActiveSlot, ShownSec, Paused, 0, 1);
     }
@@ -1642,13 +1933,15 @@ unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
   }
 
   /* 5. Cleanly power down magnetic keyboard & restore RPMh + TLMM before disabling MMU */
-  PianoEarlyPogoStop(&Pogo);
+  PianoEarlyPogoStop(Pogo);
 
   /* 6. Pure register-only PoC clean+invalidate & exact EL1 MMU teardown */
   PianoEarlyMmuDisable(&Mmu, SelectorStart, SelectorBytes, PIANO_UI_CLEAN_START, PIANO_UI_CLEAN_BYTES);
   return SlotToEntryIdx(ActiveSlot);
 #else
-  (void)Fdt; (void)SelectorStart; (void)SelectorBytes; (void)PogoFwLz4; (void)PogoFwLz4Bytes;
+  (void)Fdt; (void)TimeoutSecArg; (void)StartPaused;
+  (void)SelectorStart; (void)SelectorBytes; (void)PogoFwLz4; (void)PogoFwLz4Bytes;
+  (void)PreinitPogo; (void)PreinitMmu;
   return NormalizedDefault;
 #endif
 }

@@ -57,11 +57,20 @@ typedef struct {
   uint32_t RunErrs;
   uint32_t SdaLowCtl, SdaRelCtl, SclLowCtl, SclRelCtl;
   uint64_t Freq;
+  uint64_t StartTick;
+  uint64_t RuntimeStartTick;
   uint64_t NextTick;
   uint64_t LastReadTick;
   uint64_t KeepaliveTick;
   uint64_t CmdRetryTick;
+  uint64_t PendingTick;
   uint8_t  CmdRetries;
+  uint8_t  BootTries;
+  uint8_t  FastBootFallback;
+  uint8_t  DataRetries;
+  uint8_t  VerifyTries;
+  uint8_t  StartTries;
+  uint8_t  RuntimePending;
   uint8_t  LastHdr[4];
   const uint8_t *FwImg; /* 64-byte header at +0, CodeBytes at +64 */
   uint8_t PrevKeys[6];

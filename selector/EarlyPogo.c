@@ -11,6 +11,7 @@
 
 #define CMD_TOUCHPAD       0x21U
 #define CMD_KEYBOARD_POWER 0x25U
+#define CMD_HALL_STATE     0xA1U
 
 static uint16_t RdLe16(const uint8_t *P) {
   return (uint16_t)((uint16_t)P[0] | ((uint16_t)P[1] << 8));
@@ -248,6 +249,7 @@ int PianoEarlyWrite32(uint64_t Address, const uint32_t *Value);
 
 enum {
   STEP_OFF = 0,
+  STEP_RESET_RELEASE,
   STEP_BOOTROM_WAIT,
   STEP_WAKE_WAIT,
   STEP_BOOT_ID,
@@ -259,9 +261,15 @@ enum {
   STEP_VERIFY_CMD,
   STEP_VERIFY_STATE_CMD,
   STEP_VERIFY_STATE_RD,
-  STEP_START_WAIT,
+  STEP_START_IRQ,
+  STEP_START_VER,
+  STEP_START_PWR,
+  STEP_START_HALL,
   STEP_RUNTIME
 };
+
+#define RUNTIME_PEND_HALL   (1U << 0)
+#define RUNTIME_PEND_ATTACH (1U << 1)
 
 static void DelayUs(uint64_t Freq, uint32_t Us) {
   uint64_t Ticks = (Freq * (uint64_t)Us + 999999ULL) / 1000000ULL;
@@ -420,8 +428,9 @@ static int DrivePin(PIANO_EARLY_POGO *P, unsigned Idx, int High) {
   return Wr32(TLMM_IO(P->Pins[Idx].Gpio), High ? 2U : 0U);
 }
 
-/* Fast direct Device-nGnRnE TLMM open-drain bit-bang I2C on GPIO56/57 (~650 kHz,
- * well inside WN8030's 1 MHz spec). Pin access is pre-validated via guarded SavePin(). */
+/* Fast direct Device-nGnRnE TLMM open-drain bit-bang I2C on GPIO56/57 (~850-900 kHz,
+ * compliant with I2C Fm+ 1 MHz spec: t_HIGH >= 260ns, t_LOW >= 500ns, t_SU;DAT >= 50ns).
+ * Pin access is pre-validated via guarded SavePin(). */
 #define I2C_STRETCH_US 20000U
 
 static inline void DelayTicks(uint64_t Ticks) {
@@ -434,11 +443,11 @@ static inline int FastPinIn(const PIANO_EARLY_POGO *P, unsigned Idx) {
 
 static inline void I2cSda(PIANO_EARLY_POGO *P, int Release) {
   *(volatile uint32_t *)(uintptr_t)TLMM_CTL(56U) = Release ? P->SdaRelCtl : P->SdaLowCtl;
-  __asm__ volatile("dsb sy" ::: "memory");
+  __asm__ volatile("dsb st" ::: "memory");
 }
 static inline void I2cScl(PIANO_EARLY_POGO *P, int Release) {
   *(volatile uint32_t *)(uintptr_t)TLMM_CTL(57U) = Release ? P->SclRelCtl : P->SclLowCtl;
-  __asm__ volatile("dsb sy" ::: "memory");
+  __asm__ volatile("dsb st" ::: "memory");
 }
 
 static int I2cSclHigh(PIANO_EARLY_POGO *P) {
@@ -453,7 +462,7 @@ static int I2cSclHigh(PIANO_EARLY_POGO *P) {
 }
 
 static void I2cStop(PIANO_EARLY_POGO *P) {
-  uint64_t Half = P->Freq / 1800000ULL;
+  uint64_t Half = P->Freq / 2400000ULL;
   if (!Half) Half = 1ULL;
   I2cSda(P, 0); DelayTicks(Half);
   (void)I2cSclHigh(P); DelayTicks(Half);
@@ -474,7 +483,7 @@ static int I2cRecover(PIANO_EARLY_POGO *P) {
 }
 
 static int I2cStart(PIANO_EARLY_POGO *P) {
-  uint64_t Half = P->Freq / 1800000ULL;
+  uint64_t Half = P->Freq / 2400000ULL;
   if (!Half) Half = 1ULL;
   I2cSda(P, 1); DelayTicks(Half);
   if (!I2cSclHigh(P)) return 0;
@@ -485,9 +494,23 @@ static int I2cStart(PIANO_EARLY_POGO *P) {
   return 1;
 }
 
-static int I2cBit(PIANO_EARLY_POGO *P, int Release, int *OutBit) {
-  uint64_t Setup = P->Freq / 4800000ULL;
-  uint64_t High  = P->Freq / 2800000ULL;
+static int I2cWriteBit(PIANO_EARLY_POGO *P, int Release) {
+  uint64_t Setup = P->Freq / 6400000ULL;
+  uint64_t High  = P->Freq / 3800000ULL;
+  if (!Setup) Setup = 1ULL;
+  if (!High) High = 1ULL;
+  I2cSda(P, Release);
+  DelayTicks(Setup);
+  if (!I2cSclHigh(P)) return 0;
+  DelayTicks(High);
+  I2cScl(P, 0);
+  DelayTicks(Setup);
+  return 1;
+}
+
+static int I2cReadBit(PIANO_EARLY_POGO *P, int Release, int *OutBit) {
+  uint64_t Setup = P->Freq / 6400000ULL;
+  uint64_t High  = P->Freq / 3800000ULL;
   if (!Setup) Setup = 1ULL;
   if (!High) High = 1ULL;
   I2cSda(P, Release);
@@ -501,22 +524,22 @@ static int I2cBit(PIANO_EARLY_POGO *P, int Release, int *OutBit) {
 }
 
 static int I2cWriteByte(PIANO_EARLY_POGO *P, uint8_t B) {
-  int Dummy = 0, Nack = 1;
+  int Nack = 1;
   for (int I = 7; I >= 0; --I) {
-    if (!I2cBit(P, (B >> I) & 1, &Dummy)) return 0;
+    if (!I2cWriteBit(P, (B >> I) & 1)) return 0;
   }
-  if (!I2cBit(P, 1, &Nack)) return 0;
+  if (!I2cReadBit(P, 1, &Nack)) return 0;
   return !Nack;
 }
 
 static int I2cReadByte(PIANO_EARLY_POGO *P, uint8_t *Out, int Ack) {
   uint8_t V = 0;
-  int Bit = 0, Dummy = 0;
+  int Bit = 0;
   for (unsigned I = 0; I < 8U; ++I) {
-    if (!I2cBit(P, 1, &Bit)) return 0;
+    if (!I2cReadBit(P, 1, &Bit)) return 0;
     V = (uint8_t)((V << 1) | (uint8_t)(Bit & 1));
   }
-  if (!I2cBit(P, !Ack, &Dummy)) return 0;
+  if (!I2cWriteBit(P, !Ack)) return 0;
   *Out = V;
   return 1;
 }
@@ -558,6 +581,8 @@ void PianoEarlyPogoStart(PIANO_EARLY_POGO *P, const uint8_t *FwLz4, size_t FwLz4
   P->Step = STEP_OFF;
   P->Freq = Freq;
   if (!FwLz4 || FwLz4Bytes < 64U || Freq < 1000000ULL) { P->FailStep = 91; return; }
+  /* If magnetic cover lid is closed, skip WN8030 bring-up completely. */
+  if (HallClosed()) { P->FailStep = 90; return; }
 
   /* 1. Decompress 50.7 KiB WN8030 header+code into free low RAM 0xC3240000 */
   uint8_t *FwDst = (uint8_t *)(uintptr_t)PIANO_UI_POGO_FW_ADDR;
@@ -607,12 +632,32 @@ void PianoEarlyPogoStart(PIANO_EARLY_POGO *P, const uint8_t *FwLz4, size_t FwLz4
     return;
   }
 
-  /* 6. Release RESET after 5 ms, then wait 500 ms asynchronously for WN8030 bootrom */
-  DelayUs(P->Freq, 5000U);
-  (void)DrivePin(P, PIN_RESET, 1);
+  /* 6. Hold RESET low for 5 ms non-blockingly in STEP_RESET_RELEASE, then release RESET
+   * and try fast BootROM wake (35 ms) with automatic conservative 500 ms fallback. */
   P->State = PIANO_POGO_STATE_SYNC;
-  P->Step = STEP_BOOTROM_WAIT;
-  P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 500000U);
+  P->Step = STEP_RESET_RELEASE;
+  P->StartTick = PianoEarlyCounter();
+  P->NextTick = P->StartTick + UsToTicks(P->Freq, 5000U);
+}
+
+static void PogoBootIdRetryOrFallback(PIANO_EARLY_POGO *P) {
+  if (P->BootTries < 16U) {
+    P->BootTries++;
+    P->Step = STEP_WAKE_WAIT;
+    P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 15000U);
+    return;
+  }
+  if (!P->FastBootFallback) {
+    /* Automatic fallback to exact conservative 500 ms reset + 50 ms wake timing */
+    P->FastBootFallback = 1;
+    P->BootTries = 0;
+    (void)DrivePin(P, PIN_SLEEP, 0);
+    (void)DrivePin(P, PIN_RESET, 0);
+    P->Step = STEP_RESET_RELEASE;
+    P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 5000U);
+    return;
+  }
+  PogoFailSoft(P);
 }
 
 unsigned PianoEarlyPogoPoll(PIANO_EARLY_POGO *P, uint64_t NowTicks) {
@@ -625,25 +670,34 @@ unsigned PianoEarlyPogoPoll(PIANO_EARLY_POGO *P, uint64_t NowTicks) {
     uint8_t Wire[PIANO_POGO_DATA_WIRE];
 
     switch (P->Step) {
+      case STEP_RESET_RELEASE:
+        (void)DrivePin(P, PIN_RESET, 1);
+        P->Step = STEP_BOOTROM_WAIT;
+        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, P->FastBootFallback ? 500000U : 35000U);
+        return PIANO_POGO_EV_NONE;
+
       case STEP_BOOTROM_WAIT:
         (void)DrivePin(P, PIN_SLEEP, 1);
         P->Step = STEP_WAKE_WAIT;
-        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 50000U);
+        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, P->FastBootFallback ? 50000U : 15000U);
         return PIANO_POGO_EV_NONE;
 
       case STEP_WAKE_WAIT:
         Cmd2[1] = 0x04U;
-        if (!I2cXfer(P, Cmd2, 2U, NULL, 0U)) { PogoFailSoft(P); return PIANO_POGO_EV_NONE; }
+        if (!I2cXfer(P, Cmd2, 2U, NULL, 0U)) { PogoBootIdRetryOrFallback(P); return PIANO_POGO_EV_NONE; }
         P->Step = STEP_BOOT_ID_RD;
-        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 3000U);
+        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 2000U);
         return PIANO_POGO_EV_NONE;
 
       case STEP_BOOT_ID_RD:
-        if (!I2cXfer(P, &Reg, 1U, &Val, 1U) || Val != WN8030_BOOT_ID) { PogoFailSoft(P); return PIANO_POGO_EV_NONE; }
+        if (!I2cXfer(P, &Reg, 1U, &Val, 1U) || Val != WN8030_BOOT_ID) {
+          PogoBootIdRetryOrFallback(P);
+          return PIANO_POGO_EV_NONE;
+        }
         Cmd2[1] = 0x05U;
         if (!I2cXfer(P, Cmd2, 2U, NULL, 0U)) { PogoFailSoft(P); return PIANO_POGO_EV_NONE; }
         P->Step = STEP_BOOT_STATE_RD;
-        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 3000U);
+        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 2000U);
         return PIANO_POGO_EV_NONE;
 
       case STEP_BOOT_STATE_RD:
@@ -651,86 +705,138 @@ unsigned PianoEarlyPogoPoll(PIANO_EARLY_POGO *P, uint64_t NowTicks) {
         if (PianoPogoBuildHeader(P->FwImg, P->FwImg + 64, P->CodeBytes, Wire) != 0 ||
             !I2cXfer(P, Wire, PIANO_POGO_HDR_WIRE, NULL, 0U)) { PogoFailSoft(P); return PIANO_POGO_EV_NONE; }
         P->Step = STEP_HDR_STATE_CMD;
-        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 3000U);
+        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 2000U);
         return PIANO_POGO_EV_NONE;
 
       case STEP_HDR_STATE_CMD:
         Cmd2[1] = 0x05U;
         if (!I2cXfer(P, Cmd2, 2U, NULL, 0U)) { PogoFailSoft(P); return PIANO_POGO_EV_NONE; }
         P->Step = STEP_HDR_STATE_RD;
-        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 3000U);
+        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 2000U);
         return PIANO_POGO_EV_NONE;
 
       case STEP_HDR_STATE_RD:
         if (!I2cXfer(P, &Reg, 1U, &Val, 1U) || Val != 1U) { PogoFailSoft(P); return PIANO_POGO_EV_NONE; }
         P->Offset = 0;
+        P->DataRetries = 0;
         P->Step = STEP_DATA;
         P->NextTick = PianoEarlyCounter();
         return PIANO_POGO_EV_NONE;
 
       case STEP_DATA: {
         uint32_t Chunk = PianoPogoBuildData(P->FwImg + 64, P->CodeBytes, P->Offset, Wire);
-        if (!Chunk || !I2cXfer(P, Wire, PIANO_POGO_DATA_WIRE, NULL, 0U)) { PogoFailSoft(P); return PIANO_POGO_EV_NONE; }
+        if (!Chunk) { PogoFailSoft(P); return PIANO_POGO_EV_NONE; }
+        if (!I2cXfer(P, Wire, PIANO_POGO_DATA_WIRE, NULL, 0U)) {
+          if (P->DataRetries < 4U) {
+            P->DataRetries++;
+            P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 3000U);
+            return PIANO_POGO_EV_NONE;
+          }
+          PogoFailSoft(P);
+          return PIANO_POGO_EV_NONE;
+        }
+        P->DataRetries = 0;
         P->Offset += Chunk;
         if (P->Offset >= P->CodeBytes) P->Step = STEP_VERIFY_CMD;
-        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 3000U);
+        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 500U);
         return PIANO_POGO_EV_NONE;
       }
 
       case STEP_VERIFY_CMD:
         Cmd2[1] = 0x08U;
         if (!I2cXfer(P, Cmd2, 2U, NULL, 0U)) { PogoFailSoft(P); return PIANO_POGO_EV_NONE; }
+        P->VerifyTries = 0;
         P->Step = STEP_VERIFY_STATE_CMD;
-        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 13000U);
+        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 10000U);
         return PIANO_POGO_EV_NONE;
 
       case STEP_VERIFY_STATE_CMD:
         Cmd2[1] = 0x05U;
-        if (!I2cXfer(P, Cmd2, 2U, NULL, 0U)) { PogoFailSoft(P); return PIANO_POGO_EV_NONE; }
+        if (!I2cXfer(P, Cmd2, 2U, NULL, 0U)) {
+          if (P->VerifyTries < 25U) {
+            P->VerifyTries++;
+            P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 10000U);
+            return PIANO_POGO_EV_NONE;
+          }
+          PogoFailSoft(P);
+          return PIANO_POGO_EV_NONE;
+        }
         P->Step = STEP_VERIFY_STATE_RD;
-        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 3000U);
+        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 2000U);
         return PIANO_POGO_EV_NONE;
 
       case STEP_VERIFY_STATE_RD:
-        if (!I2cXfer(P, &Reg, 1U, &Val, 1U) || Val != 3U) { PogoFailSoft(P); return PIANO_POGO_EV_NONE; }
+        if (!I2cXfer(P, &Reg, 1U, &Val, 1U) || Val != 3U) {
+          if (P->VerifyTries < 25U) {
+            P->VerifyTries++;
+            P->Step = STEP_VERIFY_STATE_CMD;
+            P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 10000U);
+            return PIANO_POGO_EV_NONE;
+          }
+          PogoFailSoft(P);
+          return PIANO_POGO_EV_NONE;
+        }
         Cmd2[1] = 0x09U;
         if (!I2cXfer(P, Cmd2, 2U, NULL, 0U)) { PogoFailSoft(P); return PIANO_POGO_EV_NONE; }
-        P->Step = STEP_START_WAIT;
-        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 55000U);
+        P->Step = STEP_START_IRQ;
+        P->StartTries = 0;
+        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 45000U);
         return PIANO_POGO_EV_NONE;
 
-      case STEP_START_WAIT: {
+      case STEP_START_IRQ: {
         /* Arm GPIO97 rising-edge latch in TLMM (interrupt masked, no GIC delivery) */
         (void)SetPin(P, PIN_IRQ, P->Pins[PIN_IRQ].Ctl & 3U, 0);
         uint32_t Cfg = (P->Pins[PIN_IRQ].IntrCfg & ~(0x1FU | (7U << 8))) | (1U << 4) | (1U << 2) | (1U << 1) | (3U << 8);
         (void)Wr32(TLMM_ICFG(97U), Cfg);
         (void)Wr32(TLMM_ISTAT(97U), 0U);
         P->IrqArmed = 1;
-
-        /* Send version query + keyboard power ON (0x25 = 1), retrying if MCU is still booting */
-        int OkVer = 0, OkPwr = 0;
-        PianoPogoBuildVersionCmd(Wire);
-        for (int Try = 0; Try < 3 && !OkVer; ++Try) {
-          OkVer = I2cXfer(P, Wire, PIANO_POGO_CMD_WIRE, NULL, 0U);
-          if (!OkVer) DelayUs(P->Freq, 10000U);
-        }
-        if (!OkVer) P->RunErrs++;
-        DelayUs(P->Freq, 3000U);
-        PianoPogoBuildRuntimeCmd(CMD_KEYBOARD_POWER, 1U, Wire);
-        for (int Try = 0; Try < 3 && !OkPwr; ++Try) {
-          OkPwr = I2cXfer(P, Wire, PIANO_POGO_CMD_WIRE, NULL, 0U);
-          if (!OkPwr) DelayUs(P->Freq, 10000U);
-        }
-        if (!OkPwr) P->RunErrs++;
-        DelayUs(P->Freq, 3000U);
-
-        P->Step = STEP_RUNTIME;
-        P->LastReadTick = PianoEarlyCounter() - UsToTicks(P->Freq, 50000U);
-        P->KeepaliveTick = PianoEarlyCounter() + UsToTicks(P->Freq, 12000000U);
-        P->CmdRetryTick = PianoEarlyCounter() + UsToTicks(P->Freq, 350000U);
-        P->CmdRetries = 0;
+        P->StartTries = 0;
+        P->Step = STEP_START_VER;
+        P->NextTick = PianoEarlyCounter();
         return PIANO_POGO_EV_NONE;
       }
+
+      case STEP_START_VER:
+        PianoPogoBuildVersionCmd(Wire);
+        if (!I2cXfer(P, Wire, PIANO_POGO_CMD_WIRE, NULL, 0U)) {
+          if (P->StartTries < 2U) {
+            P->StartTries++;
+            P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 8000U);
+            return PIANO_POGO_EV_NONE;
+          }
+          P->RunErrs++;
+        }
+        P->StartTries = 0;
+        P->Step = STEP_START_PWR;
+        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 2000U);
+        return PIANO_POGO_EV_NONE;
+
+      case STEP_START_PWR:
+        PianoPogoBuildRuntimeCmd(CMD_KEYBOARD_POWER, 1U, Wire);
+        if (!I2cXfer(P, Wire, PIANO_POGO_CMD_WIRE, NULL, 0U)) {
+          if (P->StartTries < 2U) {
+            P->StartTries++;
+            P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 8000U);
+            return PIANO_POGO_EV_NONE;
+          }
+          P->RunErrs++;
+        }
+        P->StartTries = 0;
+        P->Step = STEP_START_HALL;
+        P->NextTick = PianoEarlyCounter() + UsToTicks(P->Freq, 2000U);
+        return PIANO_POGO_EV_NONE;
+
+      case STEP_START_HALL:
+        PianoPogoBuildRuntimeCmd(CMD_HALL_STATE, 1U, Wire);
+        (void)I2cXfer(P, Wire, PIANO_POGO_CMD_WIRE, NULL, 0U);
+        P->Step = STEP_RUNTIME;
+        P->RuntimeStartTick = PianoEarlyCounter();
+        P->LastReadTick = P->RuntimeStartTick - UsToTicks(P->Freq, 50000U);
+        P->KeepaliveTick = P->RuntimeStartTick + UsToTicks(P->Freq, 12000000U);
+        P->CmdRetryTick = P->RuntimeStartTick + UsToTicks(P->Freq, 140000U);
+        P->CmdRetries = 0;
+        P->RuntimePending = 0;
+        return PIANO_POGO_EV_NONE;
 
       default:
         PogoFailSoft(P);
@@ -738,14 +844,39 @@ unsigned PianoEarlyPogoPoll(PIANO_EARLY_POGO *P, uint64_t NowTicks) {
     }
   }
 
-  /* STEP_RUNTIME: retry cover power while unattached, keepalive once attached */
-  if (!P->AttachKnown && P->CmdRetries < 4U && NowTicks >= P->CmdRetryTick) {
+  /* STEP_RUNTIME: if no keyboard attaches within 300 ms, mark detached (VOL / PWR KEYS)
+   * while keeping lightweight IRQ watch so hot-attaching mid-menu still works. */
+  if (P->State == PIANO_POGO_STATE_SYNC && !P->Attached &&
+      (NowTicks - P->RuntimeStartTick) >= UsToTicks(P->Freq, 300000U)) {
+    P->State = PIANO_POGO_STATE_OFF;
+  }
+
+  /* Flush any deferred non-blocking paired runtime command without sleeping */
+  if (P->RuntimePending && NowTicks >= P->PendingTick) {
+    uint8_t Wire[PIANO_POGO_CMD_WIRE];
+    if (P->RuntimePending & RUNTIME_PEND_ATTACH) {
+      P->RuntimePending &= (uint8_t)~RUNTIME_PEND_ATTACH;
+      PianoPogoBuildRuntimeCmd(CMD_KEYBOARD_POWER, 1U, Wire);
+      (void)I2cXfer(P, Wire, PIANO_POGO_CMD_WIRE, NULL, 0U);
+      P->KeepaliveTick = NowTicks + UsToTicks(P->Freq, 12000000U);
+      if (P->RuntimePending) P->PendingTick = NowTicks + UsToTicks(P->Freq, 2000U);
+    } else if (P->RuntimePending & RUNTIME_PEND_HALL) {
+      P->RuntimePending &= (uint8_t)~RUNTIME_PEND_HALL;
+      PianoPogoBuildRuntimeCmd(CMD_HALL_STATE, 1U, Wire);
+      (void)I2cXfer(P, Wire, PIANO_POGO_CMD_WIRE, NULL, 0U);
+    }
+  }
+
+  /* Retry cover power briefly while syncing; keepalive once attached */
+  if (!P->AttachKnown && P->State == PIANO_POGO_STATE_SYNC &&
+      P->CmdRetries < 2U && NowTicks >= P->CmdRetryTick) {
     uint8_t Wire[PIANO_POGO_CMD_WIRE];
     PianoPogoBuildRuntimeCmd(CMD_KEYBOARD_POWER, 1U, Wire);
     if (!I2cXfer(P, Wire, PIANO_POGO_CMD_WIRE, NULL, 0U)) P->RunErrs++;
-    DelayUs(P->Freq, 3000U);
+    P->RuntimePending |= RUNTIME_PEND_HALL;
+    P->PendingTick = NowTicks + UsToTicks(P->Freq, 2000U);
     P->CmdRetries++;
-    P->CmdRetryTick = NowTicks + UsToTicks(P->Freq, 400000U);
+    P->CmdRetryTick = NowTicks + UsToTicks(P->Freq, 140000U);
   }
   if (P->Attached && NowTicks >= P->KeepaliveTick) {
     uint8_t Wire[PIANO_POGO_CMD_WIRE];
@@ -760,7 +891,9 @@ unsigned PianoEarlyPogoPoll(PIANO_EARLY_POGO *P, uint64_t NowTicks) {
     (void)Wr32(TLMM_ISTAT(97U), 0U);
     P->EdgeSeen = 1;
   }
-  int Fallback = (!P->EdgeSeen || !P->AttachKnown) && (NowTicks - P->LastReadTick >= UsToTicks(P->Freq, 50000U));
+  uint32_t PollUs = (P->State == PIANO_POGO_STATE_SYNC) ? 20000U
+                  : (P->State == PIANO_POGO_STATE_OFF)  ? 250000U : 50000U;
+  int Fallback = (!P->EdgeSeen || !P->AttachKnown) && (NowTicks - P->LastReadTick >= UsToTicks(P->Freq, PollUs));
   int DoRead = Edge || P->ReadAgain || Fallback;
   if (!DoRead) return PIANO_POGO_EV_NONE;
 
@@ -798,14 +931,12 @@ unsigned PianoEarlyPogoPoll(PIANO_EARLY_POGO *P, uint64_t NowTicks) {
   int WasAttached = P->Attached;
   unsigned Ev = PianoPogoParseFrame(P, Frame);
   if (!WasAttached && P->Attached) {
-    /* Linux / SunUEFI attach handling: touchpad on + keyboard power on */
+    /* Linux / SunUEFI attach handling: touchpad on, then keyboard power on after 3 ms non-blockingly */
     uint8_t Wire[PIANO_POGO_CMD_WIRE];
     PianoPogoBuildRuntimeCmd(CMD_TOUCHPAD, 1U, Wire);
     (void)I2cXfer(P, Wire, PIANO_POGO_CMD_WIRE, NULL, 0U);
-    DelayUs(P->Freq, 3000U);
-    PianoPogoBuildRuntimeCmd(CMD_KEYBOARD_POWER, 1U, Wire);
-    (void)I2cXfer(P, Wire, PIANO_POGO_CMD_WIRE, NULL, 0U);
-    P->KeepaliveTick = NowTicks + UsToTicks(P->Freq, 12000000U);
+    P->RuntimePending |= RUNTIME_PEND_ATTACH;
+    P->PendingTick = NowTicks + UsToTicks(P->Freq, 3000U);
   }
   if (HallClosed()) return PIANO_POGO_EV_NONE;
   return Ev;

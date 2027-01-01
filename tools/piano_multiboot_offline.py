@@ -369,8 +369,48 @@ def request_crc32(record: bytes | bytearray) -> int:
     return zlib.crc32(buf) & 0xFFFFFFFF
 
 
+BOOT_TIMEOUT_DEFAULT_SEC = 5
+BOOT_TIMEOUT_MAX_SEC = 60
+
 REQ_FLAG_USB_CHARGER = 1 << 0
-REQ_FLAG_MASK = REQ_FLAG_USB_CHARGER
+REQ_FLAG_TIMEOUT_SET = 1 << 1
+REQ_TIMEOUT_SHIFT = 8
+REQ_TIMEOUT_MASK = 0xFF << REQ_TIMEOUT_SHIFT
+REQ_FLAG_MASK = REQ_FLAG_USB_CHARGER | REQ_FLAG_TIMEOUT_SET | REQ_TIMEOUT_MASK
+
+
+def request_flags_valid(rflags: int) -> bool:
+    if rflags & ~REQ_FLAG_MASK:
+        return False
+    if rflags & REQ_FLAG_TIMEOUT_SET:
+        sec = (rflags & REQ_TIMEOUT_MASK) >> REQ_TIMEOUT_SHIFT
+        return sec <= BOOT_TIMEOUT_MAX_SEC
+    return (rflags & REQ_TIMEOUT_MASK) == 0
+
+
+def request_default_entry(target: int, entry_count: int = MAX_ENTRIES) -> int:
+    max_t = entry_count if 1 <= entry_count <= MAX_ENTRIES else MAX_ENTRIES
+    if 1 <= target <= max_t:
+        return target - 1
+    return 0
+
+
+def request_timeout_sec(target: int, rflags: int) -> int:
+    if rflags & REQ_FLAG_TIMEOUT_SET:
+        sec = (rflags & REQ_TIMEOUT_MASK) >> REQ_TIMEOUT_SHIFT
+        return sec if sec <= BOOT_TIMEOUT_MAX_SEC else BOOT_TIMEOUT_DEFAULT_SEC
+    return BOOT_TIMEOUT_DEFAULT_SEC if target == 0 else 0
+
+
+def normalize_boot_request(default_entry: int, timeout_sec: int, base_flags: int) -> Tuple[int, int]:
+    clean_base = base_flags & REQ_FLAG_USB_CHARGER
+    if timeout_sec < 0 or timeout_sec > BOOT_TIMEOUT_MAX_SEC:
+        timeout_sec = BOOT_TIMEOUT_DEFAULT_SEC
+    if timeout_sec == 0:
+        return (default_entry + 1, clean_base)
+    if default_entry == 0 and timeout_sec == BOOT_TIMEOUT_DEFAULT_SEC:
+        return (0, clean_base)
+    return (default_entry + 1, clean_base | REQ_FLAG_TIMEOUT_SET | ((timeout_sec << REQ_TIMEOUT_SHIFT) & REQ_TIMEOUT_MASK))
 
 
 def _parse_one_request_page(page: bytes, generation: bytes, entry_count: int) -> Optional[Tuple[int, int, int, int]]:
@@ -396,7 +436,7 @@ def _parse_one_request_page(page: bytes, generation: bytes, entry_count: int) ->
         rflags = 0
     else:
         hmask, rflags = struct.unpack_from("<II", page, 56)
-        if rflags & ~REQ_FLAG_MASK:
+        if not request_flags_valid(rflags):
             return None
         hmask &= ~1
     if seq == 0 and (target != 0 or hmask != 0 or rflags != 0):
@@ -2144,6 +2184,9 @@ def inspect_boot_image(data: bytes, pdir: Optional[Path] = None) -> dict:
                 same_selector = dir_core.sel_sha == core.sel_sha
             except OfflineToolError:
                 same_selector = False
+        def_idx = request_default_entry(target, meta.entry_count)
+        boot_timeout = request_timeout_sec(target, rflags)
+        entry_names = [e.name for e in meta.entries]
         return {
             "wrapped": True,
             "format": "PIANO-MULTIv2",
@@ -2153,7 +2196,10 @@ def inspect_boot_image(data: bytes, pdir: Optional[Path] = None) -> dict:
             "entry_count": meta.entry_count,
             "max_entries": MAX_ENTRIES,
             "target": target,
-            "target_name": target_to_name(target, [e.name for e in meta.entries]),
+            "target_name": target_to_name(target, entry_names),
+            "default_entry": def_idx,
+            "default_entry_name": target_to_name(def_idx + 1, entry_names),
+            "boot_timeout_sec": boot_timeout,
             "hidden_mask": hmask,
             "usb_charger_mode": bool(rflags & REQ_FLAG_USB_CHARGER),
             "sequence": seq,
@@ -2283,7 +2329,7 @@ def _print_result(obj: dict, as_json: bool, title: str = "") -> None:
             used = obj["boot_used_bytes"]
             free = obj["boot_free_bytes"]
             print(f"BOOT Space   : {fmt_size(used)} / {fmt_size(BOOT_BYTES)} ({fmt_size(free)} free)")
-            print(f"Boot Target  : {obj['target_name']} (target={obj['target']}, seq={obj['sequence']}, hidden_mask=0x{obj['hidden_mask']:x})")
+            print(f"Boot Target  : {obj['default_entry_name']} (timeout={obj.get('boot_timeout_sec', 0)}s, target={obj['target']}, seq={obj['sequence']}, hidden_mask=0x{obj['hidden_mask']:x})")
             print(f"Entries ({obj['entry_count']}/{obj['max_entries']}):")
             for e in obj["entries"]:
                 hid = " [HIDDEN]" if e["hidden"] else ""
@@ -2341,6 +2387,19 @@ def cmd_restore(args: argparse.Namespace) -> int:
     return 0
 
 
+def parse_hidden_mask_arg(raw: str) -> int:
+    s = str(raw or "").strip()
+    if not s or s.startswith("-") or s.startswith("+"):
+        raise OfflineToolError(f"Invalid --hidden-mask '{raw}': expected unsigned 32-bit integer.")
+    try:
+        v = int(s, 0)
+    except ValueError as exc:
+        raise OfflineToolError(f"Invalid --hidden-mask '{raw}': expected unsigned 32-bit integer.") from exc
+    if v < 0 or v > 0xFFFFFFFF:
+        raise OfflineToolError(f"Invalid --hidden-mask '{raw}': out of 32-bit unsigned range.")
+    return v
+
+
 def cmd_install(args: argparse.Namespace) -> int:
     inp = ensure_regular_input_file(args.input, BOOT_BYTES)
     out = ensure_safe_output_path(args.output, [inp])
@@ -2378,8 +2437,15 @@ def cmd_install(args: argparse.Namespace) -> int:
         )
     auto_imported = _merge_auto_sunuefi(loaded, auto_sunuefi)
 
-    target = 1 if prev_t == 1 else 0
+    prev_def = request_default_entry(prev_t, 1 + len(previous_entries))
+    prev_to = request_timeout_sec(prev_t, prev_f)
+    def_idx = 0
+    boot_to = BOOT_TIMEOUT_DEFAULT_SEC
     hmask = 0
+    matched_default = prev_def == 0
+    if prev_def == 0:
+        def_idx = 0
+        boot_to = prev_to
     new_ids = {entry.name.lower(): i for i, entry in enumerate(loaded, start=1)}
     for old_id, entry in enumerate(previous_entries, start=1):
         new_id = new_ids.get(entry.name.lower())
@@ -2389,14 +2455,26 @@ def cmd_install(args: argparse.Namespace) -> int:
                 new_id = hits[0]
         if new_id is None:
             continue
-        if prev_t == old_id + 1:
-            target = new_id + 1
+        if prev_def == old_id:
+            def_idx = new_id
+            boot_to = prev_to
+            matched_default = True
         if prev_h & (1 << old_id):
             hmask |= 1 << new_id
+    if not matched_default:
+        def_idx = 0
+        boot_to = BOOT_TIMEOUT_DEFAULT_SEC
+
+    explicit_target_or_hide = args.target is not None or args.hidden_mask is not None or bool(args.hide)
     if args.target is not None:
-        target = resolve_target_arg(args.target, loaded)
+        parsed_t = resolve_target_arg(args.target, loaded)
+        def_idx = request_default_entry(parsed_t, 1 + len(loaded))
+        if getattr(args, "timeout", None) is None:
+            boot_to = BOOT_TIMEOUT_DEFAULT_SEC if parsed_t == 0 else 0
+    if getattr(args, "timeout", None) is not None:
+        boot_to = int(args.timeout)
     if args.hidden_mask is not None:
-        hmask = int(args.hidden_mask, 0) & ~1
+        hmask = parse_hidden_mask_arg(args.hidden_mask) & ~1
     for hid in args.hide or []:
         idx = resolve_secondary_index(hid, loaded) + 1
         hmask |= (1 << idx)
@@ -2404,9 +2482,21 @@ def cmd_install(args: argparse.Namespace) -> int:
         idx = resolve_secondary_index(sid, loaded) + 1
         hmask &= ~(1 << idx)
 
-    rflags = prev_f & REQ_FLAG_MASK
+    valid_hmask = ((1 << (1 + len(loaded))) - 1) & ~1
+    hmask &= valid_hmask
+    def_is_hidden = def_idx > 0 and (
+        bool(hmask & (1 << def_idx)) or bool(loaded[def_idx - 1].hdr.entry_flags & EF_HIDDEN)
+    )
+    if def_is_hidden:
+        if explicit_target_or_hide:
+            raise OfflineToolError("Hidden entry cannot be set as default boot target.")
+        def_idx = 0
+        boot_to = BOOT_TIMEOUT_DEFAULT_SEC
+
+    base_flags = prev_f & REQ_FLAG_USB_CHARGER
     if getattr(args, "usb_charger", None) is not None:
-        rflags = (rflags | REQ_FLAG_USB_CHARGER) if args.usb_charger else (rflags & ~REQ_FLAG_USB_CHARGER)
+        base_flags = (base_flags | REQ_FLAG_USB_CHARGER) if args.usb_charger else (base_flags & ~REQ_FLAG_USB_CHARGER)
+    target, rflags = normalize_boot_request(def_idx, boot_to, base_flags)
 
     packed, _, _ = build_multiv2_boot(stock, core, loaded, init_target=target, init_hidden=hmask, init_flags=rflags)
     write_file_verified(out, packed)
@@ -2464,12 +2554,15 @@ def cmd_remove(args: argparse.Namespace) -> int:
     if req_off >= 0:
         _, prev_t, prev_h, prev_f, _ = read_request_pages(data[req_off : req_off + 2 * PAGE], meta.bundle_sha256[:16], meta.entry_count)
 
-    # Remap target & HiddenMask cleanly after entry deletion
-    new_t = prev_t
-    if prev_t == rem_eid + 1:
-        new_t = 0
-    elif prev_t > rem_eid + 1:
-        new_t = prev_t - 1
+    # Remap default entry, timeout & HiddenMask cleanly after entry deletion
+    prev_def = request_default_entry(prev_t, meta.entry_count)
+    prev_to = request_timeout_sec(prev_t, prev_f)
+    if prev_def == rem_eid:
+        new_def, new_to = 0, BOOT_TIMEOUT_DEFAULT_SEC
+    elif prev_def > rem_eid:
+        new_def, new_to = prev_def - 1, prev_to
+    else:
+        new_def, new_to = prev_def, prev_to
     new_h = 0
     for old_i in range(1, meta.entry_count):
         if old_i == rem_eid:
@@ -2477,10 +2570,13 @@ def cmd_remove(args: argparse.Namespace) -> int:
         new_i = old_i - 1 if old_i > rem_eid else old_i
         if prev_h & (1 << old_i):
             new_h |= (1 << new_i)
+    if new_def > 0 and (new_h & (1 << new_def)):
+        new_def, new_to = 0, BOOT_TIMEOUT_DEFAULT_SEC
+    new_t, new_f = normalize_boot_request(new_def, new_to, prev_f)
 
     core = load_selector_core_from_dir(pdir) if (pdir and args.update_selector) else embedded_core
     core = apply_payload_pogo(core, pdir)
-    packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=new_t, init_hidden=new_h, init_flags=prev_f)
+    packed, _, _ = build_multiv2_boot(stock, core, entries, init_target=new_t, init_hidden=new_h, init_flags=new_f)
     write_file_verified(out, packed)
     res = inspect_boot_image(packed, pdir)
     res["operation"] = "remove"
@@ -2593,22 +2689,38 @@ def cmd_switch(args: argparse.Namespace) -> int:
     if active_pg < 0:
         raise OfflineToolError("Both PIANO-NEXTv1 request pages are invalid or conflicting.")
 
+    def_idx = request_default_entry(target, meta.entry_count)
+    boot_to = request_timeout_sec(target, rflags)
     if args.target is not None:
-        target = resolve_target_arg(args.target, entries)
+        parsed_t = resolve_target_arg(args.target, entries)
+        def_idx = request_default_entry(parsed_t, meta.entry_count)
+        if getattr(args, "timeout", None) is None:
+            boot_to = BOOT_TIMEOUT_DEFAULT_SEC if parsed_t == 0 else 0
+    if getattr(args, "timeout", None) is not None:
+        boot_to = int(args.timeout)
     if args.hidden_mask is not None:
-        hmask = int(args.hidden_mask, 0) & ~1
+        hmask = parse_hidden_mask_arg(args.hidden_mask) & ~1
     for hid in args.hide or []:
         idx = resolve_secondary_index(hid, entries) + 1
         hmask |= (1 << idx)
     for sid in args.show or []:
         idx = resolve_secondary_index(sid, entries) + 1
         hmask &= ~(1 << idx)
-    if args.usb_charger is not None:
-        rflags = (rflags | REQ_FLAG_USB_CHARGER) if args.usb_charger else (rflags & ~REQ_FLAG_USB_CHARGER)
 
     valid_hmask = ((1 << meta.entry_count) - 1) & ~1
     hmask &= valid_hmask
-    rflags &= REQ_FLAG_MASK
+    def_is_hidden = def_idx > 0 and (
+        bool(hmask & (1 << def_idx)) or bool(entries[def_idx - 1].hdr.entry_flags & EF_HIDDEN)
+    )
+    if def_is_hidden:
+        if args.target is not None and not args.hide and args.hidden_mask is None:
+            raise OfflineToolError("Cannot set a hidden entry as default boot target (unhide it first).")
+        raise OfflineToolError("Cannot hide the current default boot entry (switch default target first).")
+
+    base_flags = rflags & REQ_FLAG_USB_CHARGER
+    if args.usb_charger is not None:
+        base_flags = (base_flags | REQ_FLAG_USB_CHARGER) if args.usb_charger else (base_flags & ~REQ_FLAG_USB_CHARGER)
+    target, rflags = normalize_boot_request(def_idx, boot_to, base_flags)
     next_seq = seq + 1
     # Match C piano-multiboot-request.c page selection (overwrite invalid or lower-seq page, tie -> page 0).
     if p0 is None:
@@ -2668,13 +2780,20 @@ def cmd_extract_entries(args: argparse.Namespace) -> int:
 
     conf_lines = ["# Extracted by piano_multiboot_offline.py: KEY|NAME|ICON|ACCENT|PATH"]
     exported = []
+    conf_path = out_dir / "entries.conf"
+    planned = []
     for i, le in enumerate(entries, start=1):
         slug = re.sub(r"[^a-z0-9_-]+", "_", le.name.lower()).strip("_") or f"entry{i}"
         fn = f"{i:02d}-{slug}.uefi"
-        write_file_verified(out_dir / fn, le.data)
-        conf_lines.append(f"{slug}|{le.name}|{ICON_NAMES[le.icon]}|{le.accent:06X}|{(out_dir / fn).resolve()}")
-        exported.append({"id": i, "name": le.name, "file": str(out_dir / fn), "bytes": len(le.data), "sha256": le.hdr.file_sha.hex()})
-    conf_path = out_dir / "entries.conf"
+        planned.append((i, le, slug, out_dir / fn))
+    # Pre-check ALL destinations before writing any file (all-or-nothing, zero partial export)
+    for dest in [conf_path] + [d for _, _, _, d in planned]:
+        if dest.exists() or dest.is_symlink():
+            raise OfflineToolError(f"Export destination already exists: {dest}")
+    for i, le, slug, dest in planned:
+        write_file_verified(dest, le.data)
+        conf_lines.append(f"{slug}|{le.name}|{ICON_NAMES[le.icon]}|{le.accent:06X}|{dest.resolve()}")
+        exported.append({"id": i, "name": le.name, "file": str(dest), "bytes": len(le.data), "sha256": le.hdr.file_sha.hex()})
     write_file_verified(conf_path, ("\n".join(conf_lines) + "\n").encode("utf-8"))
     res = {
         "operation": "extract-entries",
@@ -2712,6 +2831,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--entries-file", help="entries.conf file (KEY|NAME|ICON|ACCENT|PATH)")
     s.add_argument("--entry", action="append", help="Entry spec: PATH or NAME|ICON|ACCENT|PATH (repeatable, max 5)")
     s.add_argument("--target", help="Initial boot target: menu | android | entry:0..5 | <entry-name>")
+    s.add_argument("--timeout", type=int, choices=range(61), metavar="0..60", help="Boot menu countdown seconds (0 = direct boot)")
     s.add_argument("--hidden-mask", help="Initial hidden bitmask (e.g. 0x4)")
     s.add_argument("--hide", action="append", help="Hide secondary entry (by index 1..5 or name; repeatable)")
     s.add_argument("--show", action="append", help="Show secondary entry (by index 1..5 or name; repeatable)")
@@ -2781,10 +2901,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_rename)
 
     # switch
-    s = sub.add_parser("switch", help="Update boot target and/or menu HiddenMask via 8 KiB PIANO-NEXTv1 v2")
+    s = sub.add_parser("switch", help="Update boot target, menu timeout, and/or HiddenMask via 8 KiB PIANO-NEXTv1")
     s.add_argument("-i", "--input", required=True)
     s.add_argument("-o", "--output", required=True)
     s.add_argument("--target", help="menu | android | entry:0..5 | <entry-name>")
+    s.add_argument("--timeout", type=int, choices=range(61), metavar="0..60", help="Boot menu countdown seconds (0 = direct boot)")
     s.add_argument("--hidden-mask", help="Explicit hidden bitmask (e.g. 0x6)")
     s.add_argument("--hide", action="append", help="Hide entry (index 1..5 or name; repeatable)")
     s.add_argument("--show", action="append", help="Show entry (index 1..5 or name; repeatable)")

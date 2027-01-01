@@ -303,13 +303,15 @@ invalid:
 
 static int aux_menu_seconds(const uint8_t *rd, size_t len) {
   static const char key[] = "/etc/esysmgr/piano-autoboot-windows.sh, \"";
-  for (size_t i = 0; i + sizeof(key) + 1u < len; ++i) {
-    if (memcmp(rd + i, key, sizeof(key) - 1u)) continue;
-    size_t j = i + sizeof(key) - 1u;
-    if (rd[j] < '0' || rd[j] > '9') continue;
+  const size_t klen = sizeof(key) - 1u;
+  if (len < klen + 3u) return -1;
+  for (size_t i = 0; i + klen + 3u <= len; ++i) {
+    if (memcmp(rd + i, key, klen)) continue;
+    size_t j = i + klen;
+    if (j >= len || rd[j] < '0' || rd[j] > '9') continue;
     int n = rd[j++] - '0';
-    if (rd[j] >= '0' && rd[j] <= '9') n = n * 10 + rd[j++] - '0';
-    if (rd[j] == '"' && rd[j + 1] == ']' && n <= 60) return n;
+    if (j < len && rd[j] >= '0' && rd[j] <= '9') n = n * 10 + rd[j++] - '0';
+    if (j + 1u < len && rd[j] == '"' && rd[j + 1u] == ']' && n <= 60) return n;
   }
   return -1;
 }

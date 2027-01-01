@@ -457,6 +457,46 @@ static unsigned CountVisible(const PIANO_MULTI_META *M, uint32_t HiddenMask) {
   return N;
 }
 
+int PianoPowerHoldStep(PIANO_POWER_HOLD_SM *Sm, uint64_t ElapsedTicks,
+                       uint64_t DebounceTicks, uint64_t TotalTicks,
+                       int SampleOk, uint8_t KeyBits, unsigned *OutPermille) {
+  if (OutPermille) *OutPermille = 0U;
+  if (!Sm || TotalTicks <= DebounceTicks) return PIANO_HOLD_ABORT;
+
+  if (!SampleOk) {
+    if (Sm->ReadFailStreak < 255U) Sm->ReadFailStreak++;
+    if (Sm->ReadFailStreak >= 3U) return PIANO_HOLD_ABORT;
+  } else {
+    Sm->ReadFailStreak = 0;
+    if (KeyBits == PIANO_EARLY_KEY_POWER) {
+      Sm->BadKeyStreak = 0;
+    } else {
+      if (Sm->BadKeyStreak < 255U) Sm->BadKeyStreak++;
+      if (Sm->BadKeyStreak >= 3U) return PIANO_HOLD_ABORT;
+    }
+  }
+
+  if (ElapsedTicks >= TotalTicks && Sm->BadKeyStreak == 0U && Sm->ReadFailStreak == 0U) {
+    Sm->Drawing = 1U;
+    if (OutPermille) *OutPermille = 1000U;
+    return PIANO_HOLD_CONFIRM;
+  }
+  if (ElapsedTicks < DebounceTicks) {
+    return PIANO_HOLD_SILENT;
+  }
+  /* Never flash the first hold frame or power up WN8030 if a release/glitch streak
+   * started before 250 ms; stay silent until either Power recovers or streak hits 3. */
+  if (!Sm->Drawing && (Sm->BadKeyStreak != 0U || Sm->ReadFailStreak != 0U)) {
+    return PIANO_HOLD_SILENT;
+  }
+  Sm->Drawing = 1U;
+  uint64_t VisElap = ElapsedTicks - DebounceTicks;
+  uint64_t VisSpan = TotalTicks - DebounceTicks;
+  unsigned Permille = (VisElap >= VisSpan) ? 1000U : (unsigned)((VisElap * 1000ULL) / VisSpan);
+  if (OutPermille) *OutPermille = Permille;
+  return PIANO_HOLD_DRAW;
+}
+
 int PianoBootSelectEntry(const PIANO_MULTI_META *M, const void *Fdt, uint64_t Base, uint64_t SelectorBytes) {
   FDT_RESULT R;
   unsigned Requested = PIANO_BOOT_REQUEST_MENU;
@@ -484,25 +524,24 @@ int PianoBootSelectEntry(const PIANO_MULTI_META *M, const void *Fdt, uint64_t Ba
                              M->EntryCount, &Requested, &HiddenMask, &RequestFlags);
   }
 
-  /* Hardware safety hatch: holding Vol+ or Vol- after ABL handoff forces the interactive menu
-   * AND reveals all installed entries even if hidden (and overrides USB charger intercept)! */
-  int ForceMenu = 0;
+  /* Optional USB/DC charger cold-boot intercept:
+   * When enabled via PIANO-NEXTv1 v3 flag and ABL woke from shutdown due to USB/DC charger
+   * without setting bootmonitor.bootmode=poweroff_cg (e.g. after Windows/Linux/macOS shutdown
+   * or unplugged Android shutdown), inject androidboot.mode = "charger" into initrd bootconfig
+   * and hand off directly to Stock Android GKI so HyperOS runs native off-mode charging.
+   * Bypassed if the user is holding ONLY the Power button to wake into the boot menu. */
+  int PowerOnlyHeld = 0;
 #if defined(__aarch64__) && defined(PIANO_EARLY_CHOOSER) && !defined(PIANO_HOST_TEST)
   if (R.Keys) {
     PIANO_EARLY_KEYS EarlyKeys;
     uint8_t KeyBits = 0;
     if (PianoEarlyKeysStart(Fdt, &EarlyKeys) && PianoEarlyKeysSample(&EarlyKeys, &KeyBits)) {
-      if (KeyBits & (PIANO_EARLY_KEY_UP | PIANO_EARLY_KEY_DOWN)) ForceMenu = 1;
+      if (KeyBits == PIANO_EARLY_KEY_POWER) PowerOnlyHeld = 1;
     }
   }
 #endif
 
-  /* Optional USB/DC charger cold-boot intercept:
-   * When enabled via PIANO-NEXTv1 v3 flag and ABL woke from shutdown due to USB/DC charger
-   * without setting bootmonitor.bootmode=poweroff_cg (e.g. after Windows/Linux/macOS shutdown
-   * or unplugged Android shutdown), inject androidboot.mode = "charger" into initrd bootconfig
-   * and hand off directly to Stock Android GKI so HyperOS runs native off-mode charging. */
-  if (!ForceMenu && (RequestFlags & PIANO_BOOT_REQ_FLAG_USB_CHARGER) && R.ColdUsbCharge &&
+  if (!PowerOnlyHeld && (RequestFlags & PIANO_BOOT_REQ_FLAG_USB_CHARGER) && R.ColdUsbCharge &&
       R.Initrd >= KERNEL_FIRST && R.Initrd < KERNEL_END) {
     if (InjectChargerIntoBootconfig((void *)(uintptr_t)Fdt, &R,
                                     (uint8_t *)(uintptr_t)R.Initrd, R.Initrd,
@@ -512,39 +551,73 @@ int PianoBootSelectEntry(const PIANO_MULTI_META *M, const void *Fdt, uint64_t Ba
     }
   }
 
-  /* Direct-boot entry (Target = 1..EntryCount -> EntryIndex = Target - 1) */
-  if (!ForceMenu && Requested >= PIANO_BOOT_REQUEST_ENTRY_BASE && Requested <= M->EntryCount) {
-    unsigned Idx = Requested - PIANO_BOOT_REQUEST_ENTRY_BASE;
-    Trace(Idx == 0U ? 4U : 5U, Base, Address);
-    return (int)Idx;
+  unsigned DefaultIdx = PianoBootRequestDefaultEntry(Requested, M->EntryCount);
+  unsigned TimeoutSec = PianoBootRequestTimeoutSec(Requested, RequestFlags);
+  int DefaultHidden = (DefaultIdx > 0U) &&
+    (((M->Entries[DefaultIdx].Flags & PIANO_EF_HIDDEN) != 0U) ||
+     ((HiddenMask & (1U << DefaultIdx)) != 0U));
+
+  /* Interlock safety net: a hidden entry must never be auto-booted.
+   * If a legacy/crafted record marks the default entry hidden, fall back to Android. */
+  if (DefaultHidden) {
+    DefaultIdx = 0U;
+    if (TimeoutSec == 0U) TimeoutSec = PIANO_BOOT_TIMEOUT_DEFAULT_SEC;
   }
 
-  uint32_t EffectiveHidden = ForceMenu ? 0U : HiddenMask;
-  if (CountVisible(M, EffectiveHidden) < 2U) {
-    /* Only Android is visible (all other OSes removed or hidden) -> straight to Android */
-    Trace(4, Base, Address);
-    return 0;
+  /* Strictly respect HiddenMask: hidden entries are never shown in the boot menu.
+   * If fewer than 2 entries are visible, skip the chooser completely. */
+  if (CountVisible(M, HiddenMask) < 2U) {
+    Trace(DefaultIdx == 0U ? 4U : 5U, Base, Address);
+    return (int)DefaultIdx;
+  }
+
+  /* Prepare Pogo firmware pointer early so Power-Hold can pre-warm the magnetic keyboard */
+  const uint8_t *PogoFwLz4 = NULL;
+  size_t PogoFwLz4Bytes = 0;
+  if (M->PogoFwOff && M->PogoFwBytes) {
+    PogoFwLz4 = (const uint8_t *)(uintptr_t)(Base + M->PogoFwOff);
+    PogoFwLz4Bytes = (size_t)M->PogoFwBytes;
+  }
+
+  PIANO_EARLY_POGO PogoState;
+  {
+    uint8_t *Zp = (uint8_t *)&PogoState;
+    for (size_t Zi = 0; Zi < sizeof(PogoState); ++Zi) Zp[Zi] = 0;
+  }
+  PIANO_EARLY_MMU_STATE MmuState;
+  {
+    uint8_t *Zm = (uint8_t *)&MmuState;
+    for (size_t Zi = 0; Zi < sizeof(MmuState); ++Zi) Zm[Zi] = 0;
+  }
+
+  /* In 0s direct-boot mode, support Mac-style continuous Power-key hold (Power only,
+   * no Vol+/Vol- combo): 0ms delay if Power is not held; otherwise 250ms silent debounce
+   * + 1250ms visual confirmation (1.5s total, overlapping Pogo bring-up) -> paused boot menu. */
+  int ForceMenu = 0;
+  if (TimeoutSec == 0U) {
+#if defined(__aarch64__) && defined(PIANO_EARLY_CHOOSER) && !defined(PIANO_HOST_TEST)
+    if (PowerOnlyHeld && R.Keys) {
+      ForceMenu = PianoEarlyConfirmPowerHold(Fdt, Base + M->SelectorOffset, SelectorBytes,
+                                             PogoFwLz4, PogoFwLz4Bytes, &PogoState, &MmuState);
+    }
+#endif
+    if (!ForceMenu) {
+      Trace(DefaultIdx == 0U ? 4U : 5U, Base, Address);
+      return (int)DefaultIdx;
+    }
   }
 
 #if defined(__aarch64__) && defined(PIANO_EARLY_CHOOSER)
   {
-    const uint8_t *PogoFwLz4 = NULL;
-    size_t PogoFwLz4Bytes = 0;
-    if (M->PogoFwOff && M->PogoFwBytes) {
-      PogoFwLz4 = (const uint8_t *)(uintptr_t)(Base + M->PogoFwOff);
-      PogoFwLz4Bytes = (size_t)M->PogoFwBytes;
-    }
-    unsigned DefaultIdx = (Requested >= PIANO_BOOT_REQUEST_ENTRY_BASE && Requested <= M->EntryCount)
-                            ? (Requested - PIANO_BOOT_REQUEST_ENTRY_BASE)
-                            : 0U;
-    unsigned Chosen = PianoEarlyChoose(Fdt, M, EffectiveHidden, DefaultIdx,
+    int StartPaused = ForceMenu ? 1 : 0;
+    unsigned Chosen = PianoEarlyChoose(Fdt, M, HiddenMask, DefaultIdx,
+                                       TimeoutSec, StartPaused,
                                        Base + M->SelectorOffset, SelectorBytes,
-                                       PogoFwLz4, PogoFwLz4Bytes);
+                                       PogoFwLz4, PogoFwLz4Bytes, &PogoState, &MmuState);
     return (Chosen < M->EntryCount) ? (int)Chosen : 0;
   }
 #else
-  return (Requested >= PIANO_BOOT_REQUEST_ENTRY_BASE && Requested <= M->EntryCount)
-           ? (int)(Requested - PIANO_BOOT_REQUEST_ENTRY_BASE)
-           : 0;
+  (void)PogoFwLz4; (void)PogoFwLz4Bytes; (void)PogoState; (void)MmuState;
+  return (int)DefaultIdx;
 #endif
 }

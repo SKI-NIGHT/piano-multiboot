@@ -5,131 +5,141 @@
 [![CI & Release](https://github.com/SKI-NIGHT/piano-multiboot/actions/workflows/ci-release.yml/badge.svg)](https://github.com/SKI-NIGHT/piano-multiboot/actions/workflows/ci-release.yml)
 [![Device](https://img.shields.io/badge/Device-Xiaomi%20Pad%208%20Pro%20(piano)-38bdf8.svg)](docs/ARCHITECTURE.md)
 [![SoC](https://img.shields.io/badge/SoC-Snapdragon%208%20Elite%20(SM8750)-f59e0b.svg)](docs/ARCHITECTURE.md)
-[![Protocol](https://img.shields.io/badge/Protocol-PIANO--MULTIv2%20%2B%20PIANO--UEFIv1-10b981.svg)](docs/ARCHITECTURE.md)
 [![License](https://img.shields.io/badge/License-BSD--2--Clause--Patent-6366f1.svg)](LICENSE)
 
-面向 **小米平板 8 Pro（`piano` / 骁龙 8 至尊版 SM8750）** 的统一多系统 **Pre-UEFI 引导链、Android WebUI 模块与 PC 纯 Python 离线管理工具**。
+给 **小米平板 8 Pro（`piano`）** 做的开机多系统启动工具：带开机图形选单、平板 WebUI 管理页面，以及电脑端纯 Python 离线工具。
 
-基于「合体 BOOT」架构，在**不擦除原厂 `dtbo`、不破坏原厂 HyperOS 与 Recovery** 的前提下，于单个 96 MiB `boot` 分区内动态承载 **1 ~ 6 个系统 / UEFI 条目**（条目 0 固定为原厂 Android + 最多 5 个可自由增删的 Windows / Linux / macOS / 自定义 UEFI），并支持随时**逐字节无损还原原厂 `boot`**。
+不用动 `dtbo`，也不会破坏原有安卓系统和 Recovery——只需要利用 `boot` 分区，就能在一台平板上同时管理 **最多 6 个系统**（始终保留安卓，再自由添加 Windows、Linux、macOS 或其他 UEFI 启动镜像），并且随时可以**一键无损还原回原厂引导**。
 
 > [!IMPORTANT]
-> **致谢与上游声明（Project SunUEFI）**
-> 本项目的「合体 BOOT」零擦除 `dtbo` 架构、原厂无损还原目录思路、骁龙 8 Elite (`piano`) Pre-UEFI 实践、Linux 侧 `PianoUEFI-product.fd` / `SUNUEFI-APPv1` 兼容及磁吸键盘固件参考，均深受并基于 **[Project SunUEFI](https://github.com/slwyts/Project-SunUEFI)**（`slwyts/Project-SunUEFI`）的开创性工作。特此致谢！
+> **致谢（Project SunUEFI）**
+> 本项目的合体 `boot` 思路、原厂无损还原方案、小米平板 8 Pro 启动适配与原装磁吸键盘驱动参考，均源自并基于 **[Project SunUEFI](https://github.com/slwyts/Project-SunUEFI)**（`slwyts/Project-SunUEFI`）的开创性工作。特此致谢！
 
 ---
 
-## 工作原理
+## 界面预览
 
-原厂 Android GKI 内核保持原位，仅通过头部跳转进入裸机 Pre-UEFI 选择器（`selector.bin`，位置无关、零重定位、`< 128 KiB`），同一 96 MiB `boot` 内顺序封存 8 KiB 原子请求页、全部 `PIANO-UEFIv1` 条目载荷与 `PIANO-RSTRv1 v3` 无损还原目录：
-
-```mermaid
-flowchart LR
-    ABL["Xiaomi XBL / ABL"] --> SEL["Pre-UEFI 选择器<br/>PIANO-MULTIv2 · 60fps Dark Dock<br/>音量键 / 磁吸键盘 1~6"]
-    SEL -->|"条目 0 (5s 默认)"| AND["原厂 Android GKI<br/>HyperOS 完整保留"]
-    SEL -->|"KIND=AUXOS"| WIN["AuxiliaryOS<br/>fast-EFI v3 + TZC5<br/>Windows 11 ARM64"]
-    SEL -->|"KIND=UEFI_SUNUEFI"| LIN["SunUEFI (EDK2)<br/>SimpleInit APPv1<br/>Linux"]
-    SEL -->|"KIND=UEFI_RAW"| MAC["Project Mu / EDK2 / UniXNU<br/>自带 BootShim + UEFI FD"]
-```
-
-完整二进制协议见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
-
----
-
-## 核心特性
-
-- **裸机 60fps Pre-UEFI 选单 (`selector/`)**：3200×2136 抗锯齿矢量 UI（自适应 2–6 卡片 Dark Dock），支持 **音量键** 与 **WN8030 原装磁吸键盘**（方向键 / `1..6` / `Enter` / `Esc`）；开机 logo 出现后按任意音量键可强制进入多系统选单并显示全部条目。
-- **4 类统一精确导入 (`PIANO-UEFIv1`)**：256 B 自校验头 + SHA-256 + 内嵌 Pogo 固件校验，自动识别：
-  1. 原生 `.uefi` 容器；
-  2. 官方 SunUEFI（96 MiB `SUNUEFI-SPLITv1` 合体 `boot.img` 或独立 `SunUEFI-UEFI-Fastboot.img`）；
-  3. AuxiliaryOS `.img`（`ANDROID!` v0–v2，兼容紧凑版及 96 MiB + AVBf 分区镜像，支持直启 Windows）；
-  4. 自带 BootShim 的第三方 UEFI 镜像（裸镜像或 `ANDROID!` 封装的 Project Mu / EDK2 / UniXNU，自动剥离 fastboot 外挂 DTB；拒绝无 BootShim 的裸 `.fd`）。
-- **8 KiB 原子请求页 (`PIANO-NEXTv1` v2/v3)**：双页乒乓写入 + CRC32，仅修改 4 KiB 即可切换默认启动项、显示/隐藏条目或开关**关机插电自动充电模式**；重装或条目改名按唯一 `payload_sha` 保留状态。
-- **可选关机插电自动充电**：开启后，从 Windows / Linux / macOS 或拔线关机状态插入 USB 充电器时，选择器按 `bootinfo.pureason` 精确识别冷插电唤醒，原地向内存 `bootconfig` 注入 `androidboot.mode = "charger"` 并拉起原厂 Android 充电界面（长按电源键仍正常进入原定系统，按音量键照常唤出多系统选单）。
-- **直读 BOOT 重打包与无损还原 (`PIANO-RSTRv1` v3)**：每次打包强制执行 96 MiB 内存往返自检与写回校验，`/data` 满盘时仍可无损还原原厂 `boot`；已安装 MultiBoot v2 后的组件更新、增删改条目与非活动槽位预装均**直接从当前 `boot` 提取条目**，磁盘 `/data/adb/piano-multiboot/entries/` 仅作首次安装暂存与 OTA 恢复备份并自动回收孤儿文件；从官方 `SUNUEFI-SPLITv1`（含 `SUNUEFI-RSTRv1`）迁移时自动保留内置 `LINUX` 条目。
-- **双页平板 WebUI 与智能升级 (`module/`)**：兼容 KernelSU / SukiSU / Magisk，分为「启动选择」（默认首页）与「条目管理」两页，适配平板横竖屏分屏；首屏毫秒级实时读取 `boot` 元数据与组件匹配状态，同开机周期复用 `last-check.json` 免重复全盘深检且只读巡检不阻塞写操作；支持 A/B OTA 检测预装、开机组件不一致通知及 GitHub `updateJson` 更新检测。
-- **PC 纯 Python 离线工具 (`tools/`)**：[piano_multiboot_offline.py](tools/piano_multiboot_offline.py) 零第三方依赖、纯文件输入/输出（零设备读写），打包结果与 C 版 `piano-multiboot-repack` **96 MiB 逐字节一致**。
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/boot-menu-4os.png" alt="开机多系统选单" /><br/>
+      <sub><b>开机多系统选单</b>（支持原装磁吸键盘与音量键/电源键）</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/power-hold-overlay.png" alt="0秒直进长按电源键唤出选单" /><br/>
+      <sub><b>0 秒直进 · 按住电源键 1.5 秒进选单</b>（进度条走满松手即可选系统）</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/webui-boot-zh.png" alt="WebUI 启动选择" /><br/>
+      <sub><b>平板 WebUI · 启动选择</b>（选默认系统、设等待秒数、开关关机充电）</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/webui-entries-zh.png" alt="WebUI 系统管理" /><br/>
+      <sub><b>平板 WebUI · 系统管理</b>（增删/隐藏/更新系统，一键还原原厂引导）</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
-## 快速开始
+## 能做什么
 
-### 方式一：Android 模块（KernelSU / SukiSU / Magisk）
+- **开机图形选单，支持原装磁吸键盘**：开机直接显示高刷多系统卡片界面，用平板音量键/电源键，或者接上小米原装磁吸键盘（方向键 / 数字 `1~6` / 回车 / `Esc` 暂停）都能选系统。
+- **想等几秒自己定（`0~60` 秒）**：
+  - 设为 **`1~60` 秒**：开机显示选单并高亮默认系统，倒计时结束自动进入；
+  - 设为 **`0` 秒直进**：平时开机无延迟直接进默认系统；临时想切系统时，在**亮屏后一直按住电源键约 1.5 秒**（等底部蓝色进度条走满）就会打开选单并暂停倒计时，期间还会顺带提前把磁吸键盘连好。
+- **支持常见系统镜像直接导入**：不用自己折腾格式转换，直接在页面里选文件就行（自动识别 Windows 的 AuxiliaryOS、Linux 的 SunUEFI、macOS / 第三方 UEFI 的 `.img` 或 `.uefi` 文件；不含第三方系统镜像，需自行准备）。
+- **随时隐藏系统 & 关机插电仅充电**：
+  - 暂时不用的系统可以一键在选单中隐藏（默认启动项不能被隐藏，防误操作锁死）；
+  - 开启「关机插电仅充电」后，无论刚从哪个系统关机，插上充电器都会直接显示原厂充电画面，不会自己开机进系统。
+- **系统更新（OTA）不丢多系统 & 随时无损还原**：
+  - 系统收到更新但还没重启前，在 WebUI 里点一下「提前适配」，更新完重启依然保留多系统；
+  - 每次写入都会自动做完整校验，哪怕平板存储满了也能无损还原回官方原厂 `boot`；直接卸载模块也会自动还原。
+- **自带电脑端离线工具**：不想在平板上操作时，可以用电脑上的 [piano_multiboot_offline.py](tools/piano_multiboot_offline.py) 离线打包或还原 `boot.img`（纯 Python，不装任何依赖，不碰本机磁盘设备）。
 
-从 [Releases](https://github.com/SKI-NIGHT/piano-multiboot/releases) 下载对应产物：
+---
 
-| 文件 | 说明 |
+## 快速上手
+
+### 方法一：直接在平板上安装（推荐，支持 KernelSU / SukiSU / Magisk）
+
+前往 [Releases](https://github.com/SKI-NIGHT/piano-multiboot/releases) 下载对应文件：
+
+| 文件 | 用途 |
 | --- | --- |
-| **`Piano-MultiBoot-Lite-v2.1.1.zip`** | Android 模块（内置 Selector、静态 ARM64 工具与 WN8030 键盘固件，不含第三方系统镜像）。 |
-| **`piano-multiboot-offline-pc-v2.1.1.zip`** | 跨平台 PC 纯 Python 离线工具包（含 `piano_multiboot_offline.py` 与 `payload/`）。 |
-| `SHA256SUMS.txt` / `update.json` | 校验和与管理器自动更新元数据。 |
+| **`Piano-MultiBoot-Lite-v2.2.0.zip`** | 平板端模块包（在 KernelSU / SukiSU / Magisk 中刷入，不含第三方系统镜像）。 |
+| **`piano-multiboot-offline-pc-v2.2.0.zip`** | 电脑端离线工具包（给习惯用电脑打包 `boot.img` 的用户）。 |
 
-**安装与升级步骤：**
-1. 在 KernelSU / SukiSU / Magisk 中刷入 `Piano-MultiBoot-Lite-v2.1.1.zip`：
-   - **首次安装 / SunUEFI 旧版迁移 / PC 外部刷入的自定义 BOOT**：刷入阶段**绝不修改 `boot`**；
-   - **本模块管理的 MultiBoot v2 老用户升级**：通过归属与内核校验后，刷入阶段自动无损同步当前槽位引导组件并保留全部条目与设置，**重启 1 次**即可让新版模块与新版 `selector.bin` 同步生效（若校验跳过或异常则自动降级为重启后在 WebUI 手动同步）。
-2. 重启一次 Android 激活模块，打开 **WebUI**：
-   - **首次安装**：切至「条目管理」点击 `+ 新增` 导入镜像，完成后点击顶部 **「立即安装」**；
-   - **从官方 SunUEFI 迁移**：检测到 `SUNUEFI-SPLITv1`（含 `SUNUEFI-RSTRv1`）时无需预先导入，直接点击 **「立即升级」** 即可自动保留内置 `LINUX` 条目；
-   - **日常使用**：默认进入「启动选择」即可一键切换默认系统、开关 **「关机插电自动进入充电模式」**（需 `selector.bin` 与当前模块同步）或重启；OTA 更新前可在 WebUI 一键预装非活动槽位；
-   - **恢复原厂**：点击「条目管理」底部的 **「还原原厂 BOOT」** 或直接卸载模块即可逐字节还原。
+**使用步骤：**
+1. 在 KernelSU / SukiSU / Magisk 里刷入 `Piano-MultiBoot-Lite-v2.2.0.zip` 后**重启一次平板**。
+   - 新用户刷入模块时**不会修改原厂 `boot`**，可以放心先装好再看界面；
+   - 已经用本模块装过多系统的老用户升级时，刷入过程会自动同步新版引导并保留所有系统，只需重启一次。
+2. 打开模块 **WebUI**：
+   - **首次安装**：切到「系统管理」，点右上角 `+ 添加` 导入你准备好的 Windows / Linux / macOS 启动镜像，然后点顶部 **「立即安装」**；
+   - **从原版 SunUEFI 升级**：打开后会自动识别，直接点 **「立即升级」** 就能保留原来的 Linux，不用重找镜像；
+   - **日常切换**：在「启动选择」页点选默认系统、设置选单等待秒数（`0~60` 秒）或开关「关机插电仅充电」，点保存或保存并重启即可；
+   - **想恢复原厂**：在「系统管理」页点 **「还原原厂引导」**，或者直接卸载本模块。
 
 > [!NOTE]
-> 如当前设备为早期过渡格式（`PIANO-MULTIv1` / `PIANO-DUALv1` 等），请先刷回同版本原厂 `boot` 再安装 `v2.1.1`。
+> 如果你以前刷过非常早期的测试版（v1.x 过渡格式），请先刷回同版本官方原厂 `boot`，再安装 `v2.2.0`。
 
-### 方式二：PC 端纯 Python 离线工具（零设备读写）
+### 方法二：电脑端离线打包 `boot.img`
 
-任意装有 Python 3.8+ 的电脑均可离线处理 96 MiB `boot.img`（解压 `piano-multiboot-offline-pc-v2.1.1.zip` 后去掉示例中的 `tools/` 前缀即可）：
+装有 Python 3.8+ 的 Windows / Linux / macOS 电脑都能直接运行（解压 `piano-multiboot-offline-pc-v2.2.0.zip` 后去掉示例里的 `tools/` 即可）：
 
 ```bash
-# 查看 96 MiB boot.img 状态（原厂 / MultiBoot v2 / SunUEFI 合体）
+# 查看一份 boot.img 的当前状态
 python3 tools/piano_multiboot_offline.py status boot_stock.img
 
-# 离线打包（输出到新文件，不覆写原文件；--entry 格式："名称|图标|强调色|路径"）
+# 把 Windows / Linux 镜像打包进原厂 boot.img（输出到新文件，不覆盖原文件）
 python3 tools/piano_multiboot_offline.py install -i boot_stock.img -o boot_mb.img --payload-dir payload \
   --entry "WINDOWS|windows||AuxiliaryOS.img" \
   --entry "LINUX|linux||SunUEFI-UEFI-Fastboot.img"
 
-# 增删 / 升级 / 切换默认目标、隐藏状态与关机插电充电模式
+# 后续增删系统、更新镜像、修改默认系统 / 等待秒数 / 隐藏状态 / 关机充电开关
 python3 tools/piano_multiboot_offline.py add -i boot_mb.img -o boot_3os.img -f ProjectMu.img --name "UEFI" --icon uefi
 python3 tools/piano_multiboot_offline.py upgrade -i boot_3os.img -o boot_upg.img -e windows -f AuxiliaryOS_new.img
-python3 tools/piano_multiboot_offline.py switch -i boot_upg.img -o boot_win.img --target windows --hide uefi --usb-charger 1
+python3 tools/piano_multiboot_offline.py switch -i boot_upg.img -o boot_win.img --target windows --timeout 3 --hide uefi --usb-charger 1
 python3 tools/piano_multiboot_offline.py remove -i boot_win.img -o boot_2os.img -e uefi
 
-# 导出内置 .uefi 容器 / 无损还原原厂 96 MiB boot.img
+# 导出里面的系统镜像 / 无损还原回原厂 boot.img
 python3 tools/piano_multiboot_offline.py extract-entries -i boot_mb.img -d ./exported_uefi
 python3 tools/piano_multiboot_offline.py restore -i boot_mb.img -o boot_restored_stock.img
 ```
 
-### AuxiliaryOS 的 Windows 直启
+### Windows 自动启动设置（AuxiliaryOS）
 
-- 在 WebUI 导入/升级 AuxiliaryOS 或点击条目右侧齿轮 `⚙` 可开关「自动启动 Windows」及设置 AuxiliaryOS 菜单等待秒数（`0` 秒跳过菜单、`1–60` 秒倒计时；仅在存在唯一 Windows Boot Manager 时自动启动）。
-- PC 离线工具可直接原地修改现有 BOOT，无需重新导入源文件：
+- 在 WebUI 导入或更新 AuxiliaryOS 镜像时（或者点 Windows 右侧的齿轮 `⚙`），可以设置是否跳过 AuxiliaryOS 中间菜单直接进 Windows，以及等待秒数（`0` 秒直进，`1~60` 秒倒计时）。
+- 电脑端也可以直接修改已有 `boot.img`：
 
 ```bash
 python3 tools/piano_multiboot_offline.py windows-direct -i boot_mb.img -o boot_direct.img -e windows --direct-windows 1 --windows-menu-seconds 0
 ```
 
-> 条目名称四端统一规范：`1 ~ 15` 位 ASCII（`A-Z`、`0-9`、空格、`-`、`_`、`.`、`+`，至少含一个字母或数字），禁止保留名 `ANDROID` 与重名。
+> 开机选单里的系统名称仅支持 `1~15` 位英文、数字、空格及 `- _ . +`（不能叫 `ANDROID`，也不能重名）。
 
 ---
 
-## 从源码构建与测试
+## 开发者说明与源码构建
+
+详细的二进制分区布局与协议规范见 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**。
 
 ```bash
-# 依赖：clang/lld/llvm-objcopy + libfdt (selector), aarch64-linux-gnu-gcc + gcc (CLI), python3 >= 3.8, zip, node (run_tests.sh)
-bash build_all.sh          # 一键构建 selector + CLI + pogo_fw.lz4 + 全部发布产物至 build/release-dist/
-bash tests/run_tests.sh    # 运行 12 阶段自闭环测试（可选 PIANO_REAL_IMAGES_DIR 跑真实镜像 C/Python 逐字节对拍）
+# 依赖：clang/lld/llvm-objcopy + libfdt, aarch64-linux-gnu-gcc + gcc, python3 >= 3.8, zip, node
+bash build_all.sh          # 一键编译并打包发布产物到 build/release-dist/
+bash tests/run_tests.sh    # 运行全部 12 阶段自动化测试
 ```
 
-**仓库目录**：`selector/`（裸机 Pre-UEFI 选择器）、`android-tools/`（静态 ARM64/Host C CLI）、`aux-fastefi/`（AuxiliaryOS fast-EFI v3 与 TZC5 补丁）、`module/`（Android 模块脚本与 WebUI）、`tools/`（Python 离线工具与构建打包脚本）、`tests/`（自闭环测试套件）、`vendor/sunuefi/`（第三方固件声明）。
-
-**第三方固件声明**：发布产物内置从固定 SunUEFI 提交校验转换的 WN8030 原厂键盘固件（`pogo_fw.lz4`），该固件不适用本项目 BSD 源码许可，详见 [vendor/sunuefi/README.md](vendor/sunuefi/README.md)。源码构建可通过 `python3 tools/prepare_pogo.py --download -o build/pogo_fw.lz4` 获取。
+- **目录结构**：`selector/`（开机选单程序）、`android-tools/`（平板端打包与配置命令行工具）、`aux-fastefi/`（AuxiliaryOS 启动加速补丁）、`module/`（Android 模块脚本与 WebUI）、`tools/`（电脑端 Python 工具与打包脚本）、`tests/`（测试套件）、`vendor/sunuefi/`（第三方键盘固件说明）。
+- **第三方固件说明**：发布包内置经过校验的小米原装磁吸键盘固件（`pogo_fw.lz4`），该固件不适用本项目 BSD 源码许可，详见 [vendor/sunuefi/README.md](vendor/sunuefi/README.md)。源码构建可通过 `python3 tools/prepare_pogo.py --download -o build/pogo_fw.lz4` 获取。
 
 ---
 
 ## 致谢与许可证
 
-- **[Project SunUEFI](https://github.com/slwyts/Project-SunUEFI)**（`@slwyts` 及贡献者）：合体 BOOT 与无损还原目录架构、`piano` EDK2 / SimpleInit 生态及 WN8030 键盘固件支持。
-- **[UniXNU](https://github.com/UniXNU/UniXNU)** / **AuxiliaryOS** / **EDK2 (`mu_basecore`)** / **[KernelSU](https://github.com/tiann/KernelSU)** / **SukiSU** / **Magisk**。
+- **[Project SunUEFI](https://github.com/slwyts/Project-SunUEFI)**（`@slwyts` 及贡献者）
+- **[UniXNU](https://github.com/UniXNU/UniXNU)** / **AuxiliaryOS** / **EDK2 (`mu_basecore`)** / **[KernelSU](https://github.com/tiann/KernelSU)** / **SukiSU** / **Magisk**
 
-本项目代码采用 **[BSD-2-Clause-Patent](LICENSE)** 许可证发布；再分发请保留原版权声明并遵守上游署名要求。
+本项目源码基于 **[BSD-2-Clause-Patent](LICENSE)** 开源；二次分发请保留版权与上游致谢声明。

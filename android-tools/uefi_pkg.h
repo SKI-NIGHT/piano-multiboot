@@ -216,7 +216,12 @@ static int parse_uefi_pkg(const uint8_t *buf, size_t len, struct uefi_pkg_header
   h.entry_flags = up_le32(buf + 36);
   h.icon_kind   = up_le32(buf + 40);
   h.accent_rgb  = up_le32(buf + 44) & 0xFFFFFFu;
-  up_sanitize_name((const char *)(buf + 48), h.default_name, "UEFI");
+  {
+    char raw_name[17];
+    memcpy(raw_name, buf + 48, 16u);
+    raw_name[16] = '\0';
+    up_sanitize_name(raw_name, h.default_name, "UEFI");
+  }
   for (int i = 0; i < 7; ++i) h.p[i] = up_le64(buf + 64 + i * 8);
   h.pogo_rel   = up_le64(buf + 120);
   h.pogo_bytes = up_le64(buf + 128);

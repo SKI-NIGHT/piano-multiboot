@@ -4,6 +4,7 @@
 #define PIANO_HOST_FRAME_PTR 1
 #include "BootSelect.h"
 #include "BootRequest.h"
+#include "EarlyKeys.h"
 #include "EarlyPogo.h"
 #include <assert.h>
 #include <stdint.h>
@@ -21,6 +22,8 @@ void PianoBootSelectTrace(unsigned Stage, uint64_t Base, uint64_t Dtb) {
 extern void PianoEarlyRenderPreviewMeta(const PIANO_MULTI_META *Meta, uint32_t HiddenMask,
                                         unsigned DefaultEntryIdx, unsigned Seconds,
                                         unsigned Permille, int KbdState, int Paused, int Launching);
+extern void PianoEarlyRenderPowerHoldPreview(unsigned Permille, int Done);
+extern void PianoEarlyRestorePowerHoldPreview(void);
 
 static void put_be32(uint8_t *p, uint32_t v) {
   p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
@@ -266,15 +269,47 @@ int main(void) {
   assert(out_t == PIANO_BOOT_REQUEST_MENU);
   assert(out_h == 0);
 
-  /* 2b. BootRequest v3 ping-pong with USB_CHARGER flag + invalid flag rejection */
+  /* 2b. BootRequest v3 ping-pong with USB_CHARGER + TIMEOUT_SET flags & validation */
   {
     uint32_t rt = 0, rh = 0, rf = 0;
-    make_req_v3(pages, gen, 20, 2, (1U << 1), PIANO_BOOT_REQ_FLAG_USB_CHARGER);
+    make_req_v3(pages, gen, 20, 2, (1U << 3), PIANO_BOOT_REQ_FLAG_USB_CHARGER);
     make_req_v2(pages + 4096, gen, 19, 0, 0);
     PianoBootRequestReadFull(pages, gen, 6, &rt, &rh, &rf);
-    assert(rt == 2 && rh == (1U << 1) && rf == PIANO_BOOT_REQ_FLAG_USB_CHARGER);
+    assert(rt == 2 && rh == (1U << 3) && rf == PIANO_BOOT_REQ_FLAG_USB_CHARGER);
+    assert(PianoBootRequestDefaultEntry(rt, 6) == 1U);
+    assert(PianoBootRequestTimeoutSec(rt, rf) == 0U);
     /* Unknown flag bit rejected -> falls back to valid page 1 */
     make_req_v3(pages, gen, 30, 3, 0, 0x80U);
+    PianoBootRequestReadFull(pages, gen, 6, &rt, &rh, &rf);
+    assert(rt == 0 && rh == 0 && rf == 0);
+    assert(PianoBootRequestDefaultEntry(rt, 6) == 0U);
+    assert(PianoBootRequestTimeoutSec(rt, rf) == PIANO_BOOT_TIMEOUT_DEFAULT_SEC);
+
+    /* Explicit timeout encoding/decoding (0..60s) + USB_CHARGER preservation */
+    unsigned nt = 0;
+    uint32_t nf = 0;
+    PianoBootRequestNormalize(0U, 5U, 0U, &nt, &nf);
+    assert(nt == 0U && nf == 0U);
+    PianoBootRequestNormalize(2U, 0U, PIANO_BOOT_REQ_FLAG_USB_CHARGER, &nt, &nf);
+    assert(nt == 3U && nf == PIANO_BOOT_REQ_FLAG_USB_CHARGER);
+    PianoBootRequestNormalize(2U, 15U, PIANO_BOOT_REQ_FLAG_USB_CHARGER, &nt, &nf);
+    assert(nt == 3U && PianoBootRequestFlagsValid(nf));
+    assert(PianoBootRequestDefaultEntry(nt, 6) == 2U);
+    assert(PianoBootRequestTimeoutSec(nt, nf) == 15U);
+    assert((nf & PIANO_BOOT_REQ_FLAG_USB_CHARGER) != 0U);
+    make_req_v3(pages, gen, 40, nt, (1U << 1), nf);
+    PianoBootRequestReadFull(pages, gen, 6, &rt, &rh, &rf);
+    assert(rt == 3U && rh == (1U << 1) && rf == nf);
+    assert(PianoBootRequestDefaultEntry(rt, 6) == 2U);
+    assert(PianoBootRequestTimeoutSec(rt, rf) == 15U);
+
+    /* Timeout > 60 rejected -> falls back to page 1 (seq 19) */
+    make_req_v3(pages, gen, 50, 3, 0, PIANO_BOOT_REQ_FLAG_TIMEOUT_SET | (61U << PIANO_BOOT_REQ_TIMEOUT_SHIFT));
+    PianoBootRequestReadFull(pages, gen, 6, &rt, &rh, &rf);
+    assert(rt == 0 && rh == 0 && rf == 0);
+
+    /* Non-zero timeout byte without TIMEOUT_SET rejected -> falls back to page 1 */
+    make_req_v3(pages, gen, 51, 3, 0, (10U << PIANO_BOOT_REQ_TIMEOUT_SHIFT));
     PianoBootRequestReadFull(pages, gen, 6, &rt, &rh, &rf);
     assert(rt == 0 && rh == 0 && rf == 0);
   }
@@ -400,9 +435,98 @@ int main(void) {
     for (size_t p = 0; p < 3200U * 2136U; p += 17) if (gFb[p]) ++nz;
     assert(nz > 100000);
   }
-  /* Also test 6 entries with 2 hidden -> renders 4-card layout cleanly */
+  /* Also test 6 entries with 2 hidden -> renders 4-card layout cleanly with non-zero pixels */
   memset(gFb, 0, sizeof(gFb));
   PianoEarlyRenderPreviewMeta(&m6, (1U << 2) | (1U << 5), 3U, 5, 1000, PIANO_POGO_STATE_OFF, 0, 0);
+  {
+    uint64_t nz = 0;
+    for (size_t p = 0; p < 3200U * 2136U; p += 17) if (gFb[p]) ++nz;
+    assert(nz > 100000);
+  }
+
+  /* 5. Mac-style power-hold overlay preview rendering + pixel-exact dirty strip restore */
+  {
+    static uint32_t gSplashRef[3200U * 2136U];
+    for (size_t p = 0; p < 3200U * 2136U; ++p) {
+      gSplashRef[p] = (uint32_t)(0x102030U + ((p * 2654435761U) & 0x00FFFFFFU));
+    }
+    memcpy(gFb, gSplashRef, sizeof(gFb));
+    PianoEarlyRenderPowerHoldPreview(500U, 0);
+    /* Overlay must modify pixels inside the hold strip (Y=1620..1812), leaving outside untouched */
+    uint64_t changed50 = 0;
+    for (size_t p = 1620U * 3200U; p < 1812U * 3200U; ++p) {
+      if (gFb[p] != gSplashRef[p]) ++changed50;
+    }
+    assert(changed50 > 5000);
+    assert(memcmp(gFb, gSplashRef, 1620U * 3200U * sizeof(uint32_t)) == 0);
+    assert(memcmp(gFb + 1812U * 3200U, gSplashRef + 1812U * 3200U,
+                  (2136U - 1812U) * 3200U * sizeof(uint32_t)) == 0);
+
+    /* Early-release restore must recover the entire framebuffer 100% pixel-exact */
+    PianoEarlyRestorePowerHoldPreview();
+    assert(memcmp(gFb, gSplashRef, sizeof(gFb)) == 0);
+
+    /* Done (100%) frame must render distinct pixels from 50% frame */
+    PianoEarlyRenderPowerHoldPreview(1000U, 1);
+    uint64_t changed100 = 0;
+    for (size_t p = 1620U * 3200U; p < 1812U * 3200U; ++p) {
+      if (gFb[p] != gSplashRef[p]) ++changed100;
+    }
+    assert(changed100 > changed50);
+  }
+
+  /* 6. Pure Power-Hold timing, release debounce & SPMI transient fault state machine */
+  {
+    const uint64_t deb = 250ULL;
+    const uint64_t tot = 1500ULL;
+    unsigned pm = 999U;
+
+    /* Normal 0ms -> 249ms silent, 250ms first draw (0 permille), 875ms (500), 1499ms (999), 1500ms confirm */
+    PIANO_POWER_HOLD_SM sm = { 0, 0, 0 };
+    assert(PianoPowerHoldStep(&sm, 0ULL, deb, tot, 1, PIANO_EARLY_KEY_POWER, &pm) == PIANO_HOLD_SILENT && pm == 0U);
+    assert(PianoPowerHoldStep(&sm, 249ULL, deb, tot, 1, PIANO_EARLY_KEY_POWER, &pm) == PIANO_HOLD_SILENT && pm == 0U);
+    assert(PianoPowerHoldStep(&sm, 250ULL, deb, tot, 1, PIANO_EARLY_KEY_POWER, &pm) == PIANO_HOLD_DRAW && pm == 0U);
+    assert(PianoPowerHoldStep(&sm, 875ULL, deb, tot, 1, PIANO_EARLY_KEY_POWER, &pm) == PIANO_HOLD_DRAW && pm == 500U);
+    assert(PianoPowerHoldStep(&sm, 1499ULL, deb, tot, 1, PIANO_EARLY_KEY_POWER, &pm) == PIANO_HOLD_DRAW && pm == 999U);
+    assert(PianoPowerHoldStep(&sm, 1500ULL, deb, tot, 1, PIANO_EARLY_KEY_POWER, &pm) == PIANO_HOLD_CONFIRM && pm == 1000U);
+
+    /* Releasing at 235ms (240ms streak=1, 250ms streak=2) MUST stay SILENT (zero 1-frame flash) then ABORT at 260ms */
+    sm = (PIANO_POWER_HOLD_SM){ 0, 0, 0 };
+    assert(PianoPowerHoldStep(&sm, 240ULL, deb, tot, 1, 0U, &pm) == PIANO_HOLD_SILENT);
+    assert(PianoPowerHoldStep(&sm, 250ULL, deb, tot, 1, 0U, &pm) == PIANO_HOLD_SILENT);
+    assert(sm.Drawing == 0U);
+    assert(PianoPowerHoldStep(&sm, 260ULL, deb, tot, 1, 0U, &pm) == PIANO_HOLD_ABORT);
+
+    /* 1-2 release glitches or combo-key glitches after entering DRAW must NOT abort and must reset streak */
+    sm = (PIANO_POWER_HOLD_SM){ 0, 0, 0 };
+    assert(PianoPowerHoldStep(&sm, 250ULL, deb, tot, 1, PIANO_EARLY_KEY_POWER, &pm) == PIANO_HOLD_DRAW);
+    assert(PianoPowerHoldStep(&sm, 400ULL, deb, tot, 1, 0U, &pm) == PIANO_HOLD_DRAW);
+    assert(PianoPowerHoldStep(&sm, 410ULL, deb, tot, 1, PIANO_EARLY_KEY_POWER | PIANO_EARLY_KEY_UP, &pm) == PIANO_HOLD_DRAW);
+    assert(PianoPowerHoldStep(&sm, 420ULL, deb, tot, 1, PIANO_EARLY_KEY_POWER, &pm) == PIANO_HOLD_DRAW);
+    assert(sm.BadKeyStreak == 0U);
+    /* 3 consecutive non-Power-only samples MUST abort */
+    assert(PianoPowerHoldStep(&sm, 500ULL, deb, tot, 1, 0U, &pm) == PIANO_HOLD_DRAW);
+    assert(PianoPowerHoldStep(&sm, 510ULL, deb, tot, 1, 0U, &pm) == PIANO_HOLD_DRAW);
+    assert(PianoPowerHoldStep(&sm, 520ULL, deb, tot, 1, 0U, &pm) == PIANO_HOLD_ABORT);
+
+    /* 1-2 transient SPMI read failures must NOT abort; 3 consecutive failures MUST abort */
+    sm = (PIANO_POWER_HOLD_SM){ 0, 0, 0 };
+    assert(PianoPowerHoldStep(&sm, 100ULL, deb, tot, 0, 0U, &pm) == PIANO_HOLD_SILENT);
+    assert(PianoPowerHoldStep(&sm, 110ULL, deb, tot, 0, 0U, &pm) == PIANO_HOLD_SILENT);
+    assert(PianoPowerHoldStep(&sm, 120ULL, deb, tot, 1, PIANO_EARLY_KEY_POWER, &pm) == PIANO_HOLD_SILENT);
+    assert(sm.ReadFailStreak == 0U);
+    assert(PianoPowerHoldStep(&sm, 250ULL, deb, tot, 1, PIANO_EARLY_KEY_POWER, &pm) == PIANO_HOLD_DRAW);
+    assert(PianoPowerHoldStep(&sm, 600ULL, deb, tot, 0, 0U, &pm) == PIANO_HOLD_DRAW);
+    assert(PianoPowerHoldStep(&sm, 610ULL, deb, tot, 0, 0U, &pm) == PIANO_HOLD_DRAW);
+    assert(PianoPowerHoldStep(&sm, 620ULL, deb, tot, 0, 0U, &pm) == PIANO_HOLD_ABORT);
+
+    /* Reaching 1500ms while releasing or during read failure must NOT confirm */
+    sm = (PIANO_POWER_HOLD_SM){ 0, 0, 0 };
+    assert(PianoPowerHoldStep(&sm, 250ULL, deb, tot, 1, PIANO_EARLY_KEY_POWER, &pm) == PIANO_HOLD_DRAW);
+    assert(PianoPowerHoldStep(&sm, 1500ULL, deb, tot, 1, 0U, &pm) == PIANO_HOLD_DRAW);
+    assert(PianoPowerHoldStep(&sm, 1510ULL, deb, tot, 0, 0U, &pm) == PIANO_HOLD_DRAW);
+    assert(PianoPowerHoldStep(&sm, 1520ULL, deb, tot, 1, PIANO_EARLY_KEY_POWER, &pm) == PIANO_HOLD_CONFIRM);
+  }
 
   puts("ALL UNIFIED MULTIBOOT v2 SELECTOR HOST TESTS PASSED!");
   return 0;

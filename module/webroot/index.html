@@ -19,7 +19,7 @@
         </div>
         <div>
           <h1>Piano 多系统</h1>
-          <p class="sub" data-i18n="subtitle">Xiaomi Pad 8 Pro · MultiBoot v2</p>
+          <p class="sub" data-i18n="subtitle">小米平板 8 Pro · 多系统引导</p>
         </div>
       </div>
 
@@ -35,7 +35,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="4" width="18" height="5" rx="1.5"/><rect x="3" y="10.5" width="18" height="5" rx="1.5"/><rect x="3" y="17" width="18" height="3.5" rx="1.5"/>
           </svg>
-          <span data-i18n="navEntries">条目管理</span>
+          <span data-i18n="navEntries">系统管理</span>
           <span id="tab-entries-badge" class="nav-badge hidden">-</span>
         </button>
       </nav>
@@ -89,22 +89,41 @@
       <section class="card" id="sec-boot">
         <div class="sec-head">
           <div>
-            <h2 data-i18n="bootTitle">默认启动条目</h2>
-            <p class="sec-sub" data-i18n="bootSub">选择下次开机的默认启动项</p>
+            <h2 data-i18n="bootTitle">默认启动</h2>
+            <p class="sec-sub" data-i18n="bootSub">选择开机默认进入的系统，以及选单停留几秒</p>
           </div>
-          <button id="btn-goto-entries" class="text-btn" type="button" data-i18n="gotoEntries">管理条目 ›</button>
+          <button id="btn-goto-entries" class="text-btn" type="button" data-i18n="gotoEntries">管理已装系统 ›</button>
         </div>
         <div id="mode-grid" class="mode-grid" role="radiogroup"></div>
+        <div id="boot-timeout-box" class="boot-timeout-box hidden">
+          <div class="boot-timeout-head">
+            <div class="boot-timeout-copy">
+              <strong data-i18n="bootTimeoutTitle">开机选单等待时间</strong>
+              <span id="boot-timeout-desc" class="boot-timeout-sub" data-i18n="bootTimeoutSub">设为 0 秒跳过选单直接开机；设为 1~60 秒显示选单并倒计时</span>
+            </div>
+            <div class="timeout-input-wrap">
+              <input id="inp-boot-timeout" class="timeout-input" type="number" inputmode="numeric" min="0" max="60" step="1" value="5" aria-label="Boot menu timeout seconds">
+              <span class="timeout-unit" data-i18n="secUnit">秒</span>
+            </div>
+          </div>
+          <div id="timeout-presets" class="timeout-presets" role="group" aria-label="Timeout presets">
+            <button class="tchip" type="button" data-sec="0" data-i18n="presetDirect">0秒 · 直进</button>
+            <button class="tchip" type="button" data-sec="3" data-i18n="preset3s">3秒</button>
+            <button class="tchip" type="button" data-sec="5" data-i18n="preset5s">5秒</button>
+            <button class="tchip" type="button" data-sec="10" data-i18n="preset10s">10秒</button>
+          </div>
+          <p id="boot-timeout-warn" class="boot-timeout-warn hidden"></p>
+        </div>
         <div id="boot-vol-hint" class="boot-hint hidden" role="note">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
           </svg>
-          <span data-i18n="bootVolHint">开机logo出现后按任意音量键可进入多系统选单</span>
+          <span id="boot-vol-hint-text" data-i18n="bootVolHint">0 秒直进：开机亮屏后一直按住电源键约 1.5 秒，等底部进度条走满就会打开选单</span>
         </div>
         <label id="boot-usb-chg-row" class="boot-opt-row hidden" for="chk-usb-charger">
           <div class="boot-opt-copy">
-            <strong data-i18n="usbChargerTitle">关机插电自动进入充电模式</strong>
-            <span id="usb-charger-desc" data-i18n="usbChargerDesc">其他系统关机或拔线关机后插电，直接进入原厂充电界面（长按电源键正常开机）</span>
+            <strong data-i18n="usbChargerTitle">关机插电仅充电（不自动开机）</strong>
+            <span id="usb-charger-desc" data-i18n="usbChargerDesc">关机后插上充电器直接显示充电画面，不会自动开机进系统（想开机按电源键即可）</span>
           </div>
           <span class="pill-switch">
             <input id="chk-usb-charger" type="checkbox">
@@ -112,7 +131,7 @@
           </span>
         </label>
         <div class="action-bar" id="boot-action-bar">
-          <button id="btn-save" class="btn ghost" type="button" data-i18n="saveOnly">保存</button>
+          <button id="btn-save" class="btn ghost" type="button" data-i18n="saveOnly">保存设置</button>
           <button id="btn-reboot" class="btn primary" type="button" data-i18n="saveReboot">保存并重启</button>
         </div>
       </section>
@@ -126,7 +145,7 @@
       <section class="card cap-card" id="sec-capacity">
         <div id="top-loader-entries" class="top-loader hidden" aria-hidden="true"><div class="top-loader-bar"></div></div>
         <div class="cap-card-head">
-          <span class="cap-card-title" data-i18n="bootCapLbl">BOOT 分区空间 (96 MB)</span>
+          <span class="cap-card-title" data-i18n="bootCapLbl">启动分区空间 (96 MB)</span>
           <div class="cap-chips">
             <span class="chip" id="cap-slot">-</span>
             <span class="chip" id="cap-count">-</span>
@@ -146,10 +165,10 @@
       <section class="card" id="sec-entries">
         <div class="sec-head">
           <div>
-            <h2 data-i18n="entriesTitle">系统条目与 UEFI 管理</h2>
-            <p class="sec-sub" id="entries-sub" data-i18n="entriesSub">增删条目、瞬时显示/隐藏、统一升级任意 UEFI / AuxOS</p>
+            <h2 data-i18n="entriesTitle">已安装的系统</h2>
+            <p class="sec-sub" id="entries-sub" data-i18n="entriesSub">添加、更新、隐藏或删除开机选单里的系统</p>
           </div>
-          <button id="btn-add-entry" class="btn soft sm" type="button" data-i18n="addEntryBtn">+ 新增</button>
+          <button id="btn-add-entry" class="btn soft sm" type="button" data-i18n="addEntryBtn">+ 添加</button>
         </div>
         <div id="entries-list" class="entries-list"></div>
       </section>
@@ -158,8 +177,8 @@
       <section class="card danger-card hidden" id="sec-restore">
         <button id="btn-restore" class="danger-row" type="button">
           <div>
-            <strong data-i18n="restoreBtn">还原原厂 BOOT</strong>
-            <span data-i18n="restoreDesc">恢复未修改的官方启动引导</span>
+            <strong data-i18n="restoreBtn">还原原厂引导</strong>
+            <span data-i18n="restoreDesc">移除多系统选单，恢复到官方原样（不影响数据）</span>
           </div>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="9 18 15 12 9 6"/>

@@ -134,16 +134,35 @@ must_fail "$REPACK" install --device "$STOCK" --payload-dir "$PAY" --output "$TM
 cmp "$TMP/noavb-r.img" "$F/stock-noavb.img"
 echo "Stage 3 PASSED"
 
-echo "=== Stage 4: Atomic target / HiddenMask switching (C request tool <-> Python) ==="
+echo "=== Stage 4: Atomic target / timeout / HiddenMask switching & interlock (C <-> Python) ==="
 cp "$TMP/c4.img" "$TMP/sw.img"
 "$REQ" set --device "$TMP/sw.img" --target entry:2 >/dev/null
 "$REQ" set --device "$TMP/sw.img" --hide 1 >/dev/null
 "$REQ" status --device "$TMP/sw.img" > "$TMP/req.json"
 grep -q '"target":3' "$TMP/req.json"
+grep -q '"default_entry":2' "$TMP/req.json"
+grep -q '"boot_timeout_sec":0' "$TMP/req.json"
 grep -q '"hidden_mask":2' "$TMP/req.json"
+# Interlock: cannot hide current default (entry 2), and cannot set hidden entry (entry 1) as default
+must_fail "$REQ" set --device "$TMP/sw.img" --hide 2
+must_fail "$REQ" set --device "$TMP/sw.img" --target entry:1
+must_fail "$REQ" set --device "$TMP/sw.img" --target entry:1 --timeout 10
+must_fail $PY switch -i "$TMP/sw.img" -o "$TMP/sw-bad1.img" --hide 2
+must_fail $PY switch -i "$TMP/sw.img" -o "$TMP/sw-bad2.img" --target entry:1 --timeout 10
+# Custom timeout parity (C <-> Python byte-for-byte identical)
+cp "$TMP/c4.img" "$TMP/sw-to-c.img"
+"$REQ" set --device "$TMP/sw-to-c.img" --target entry:2 --timeout 12 --hide 1 >/dev/null
+"$REQ" status --device "$TMP/sw-to-c.img" > "$TMP/sw-to-c.json"
+grep -q '"default_entry":2' "$TMP/sw-to-c.json"
+grep -q '"boot_timeout_sec":12' "$TMP/sw-to-c.json"
+grep -q '"hidden_mask":2' "$TMP/sw-to-c.json"
+$PY switch -i "$TMP/c4.img" -o "$TMP/sw-to-p.img" --target entry:2 --timeout 12 --hide 1 >/dev/null
+cmp "$TMP/sw-to-c.img" "$TMP/sw-to-p.img"
+$PY status "$TMP/sw-to-p.img" --json > "$TMP/sw-to-p.json"
+[ "$(jget "$TMP/sw-to-p.json" default_entry)" = 2 ] && [ "$(jget "$TMP/sw-to-p.json" boot_timeout_sec)" = 12 ]
 $PY switch -i "$TMP/c4.img" -o "$TMP/sw-py.img" --target entry:2 --hide 1 >/dev/null
 $PY status "$TMP/sw-py.img" --json > "$TMP/sw-py.json"
-[ "$(jget "$TMP/sw-py.json" target)" = 3 ] && [ "$(jget "$TMP/sw-py.json" hidden_mask)" = 2 ]
+[ "$(jget "$TMP/sw-py.json" target)" = 3 ] && [ "$(jget "$TMP/sw-py.json" hidden_mask)" = 2 ] && [ "$(jget "$TMP/sw-py.json" boot_timeout_sec)" = 0 ]
 "$REPACK" restore --device "$TMP/sw.img" --output "$TMP/sw-r.img" >/dev/null
 [ "$(sha "$TMP/sw-r.img")" = "$STOCK_SHA" ]
 echo "Stage 4 PASSED"
@@ -194,6 +213,18 @@ $PY install -i "$TMP/sw.img" -o "$TMP/ren-p.img" --payload-dir "$TMP/pay2" \
   --entry "MACOS NEW|macos|60A5FA|$TMP/macos.uefi" \
   --entry "$TMP/aux.uefi" --entry "$TMP/shell.uefi" >/dev/null
 cmp "$TMP/ren-c.img" "$TMP/ren-p.img"
+# Reinstall also preserves custom boot_timeout_sec (12s) + default_entry (2) + hidden_mask (2) byte-identically
+rm -f "$TMP/ren-to-c.img" "$TMP/ren-to-p.img"
+"$REPACK" install --device "$TMP/sw-to-c.img" --payload-dir "$TMP/pay2" --output "$TMP/ren-to-c.img" \
+  --entry "LINUX NEW|linux|F59E0B|$TMP/linux.uefi" \
+  --entry "MACOS NEW|macos|60A5FA|$TMP/macos.uefi" \
+  --entry "$TMP/aux.uefi" --entry "$TMP/shell.uefi" > "$TMP/ren-to.json"
+grep -q '"default_entry":2' "$TMP/ren-to.json" && grep -q '"boot_timeout_sec":12' "$TMP/ren-to.json" && grep -q '"hidden_mask":2' "$TMP/ren-to.json"
+$PY install -i "$TMP/sw-to-p.img" -o "$TMP/ren-to-p.img" --payload-dir "$TMP/pay2" \
+  --entry "LINUX NEW|linux|F59E0B|$TMP/linux.uefi" \
+  --entry "MACOS NEW|macos|60A5FA|$TMP/macos.uefi" \
+  --entry "$TMP/aux.uefi" --entry "$TMP/shell.uefi" >/dev/null
+cmp "$TMP/ren-to-c.img" "$TMP/ren-to-p.img"
 python3 "$ROOT/tests/test_windows_autoboot.py" "$REPACK" "$STOCK" "$PAY" "$TMP/linux.uefi"
 echo "Stage 5 PASSED"
 
@@ -323,7 +354,7 @@ import hashlib, json, sys, zipfile
 from pathlib import Path
 dist, pogo, root = Path(sys.argv[1]), Path(sys.argv[2]).read_bytes(), Path(sys.argv[3])
 ver = next(l.split("=", 1)[1].strip() for l in (root / "module/module.prop").read_text().splitlines() if l.startswith("version="))
-assert ver == "2.1.1", ver
+assert ver == "2.2.0", ver
 lite = dist / f"Piano-MultiBoot-Lite-v{ver}.zip"
 pc = dist / f"piano-multiboot-offline-pc-v{ver}.zip"
 assert not list(dist.glob("piano-multiboot-cli-arm64-*")), "CLI tarball should not be packaged"
@@ -349,7 +380,7 @@ with zipfile.ZipFile(lite) as z:
         if n.endswith((".sh", ".prop", ".html", ".css", ".js", ".json", ".md")):
             assert b"\r\n" not in data, n
     assert b"getevent" not in files["customize.sh"] + files["common.sh"]
-    assert b"version=2.1.1" in files["module.prop"]
+    assert b"version=2.2.0" in files["module.prop"]
     assert b"updateJson=https://github.com/SKI-NIGHT/piano-multiboot/releases/latest/download/update.json" in files["module.prop"]
     check(files, "payload/")
 with zipfile.ZipFile(pc) as z:
@@ -463,9 +494,49 @@ run_mgr quick-status > "$TMP/m-qs-synced.json"
 grep -q '"ota_state":"pre_reboot_ota_patched"' "$TMP/m-qs-synced.json"
 run_mgr restore-inactive >/dev/null
 
-# 11f. set-usb-charger gating & customize.sh auto-upgrade-on-install ownership check
+# 11f. set-usb-charger, boot timeout, hidden<->default interlock & auto-upgrade-on-install
 run_mgr set-usb-charger 1 | grep -q '"usb_charger_mode":true'
-run_mgr switch entry:1 >/dev/null
+run_mgr switch entry:1 10 > "$TMP/m-sw-to.json"
+grep -q '"default_entry":1' "$TMP/m-sw-to.json"
+grep -q '"boot_timeout_sec":10' "$TMP/m-sw-to.json"
+# Interlock: cannot hide entry 1 while it is default, and out-of-range set-hidden must fail
+must_fail run_mgr set-hidden 1 1
+must_fail run_mgr set-hidden 4 1
+# validate_user_path must reject untrusted/pipe paths BEFORE writing op.log
+rm -f "$MSTATE/op.log"
+must_fail run_mgr add-entry "/tmp/evil|path.img" "BAD"
+[ ! -f "$MSTATE/op.log" ] || ! grep -q 'evil|path' "$MSTATE/op.log"
+# live_entry_name_exists uses fixed-string grep (-F): '.' must NOT match 'LINUX' as a regex wildcard
+grep -q 'grep -qFi' "$MMOD/manager.sh"
+! printf '{"entries":[{"name":"LINUX"}]}' | grep -qFi '"name":"LIN.X"'
+printf '{"entries":[{"name":"LINUX"}]}' | grep -qFi '"name":"LINUX"'
+# json_escape must produce valid JSON and preserve literal Tab (\t) intact for browse-dir paths
+sh -c '
+  eval "$(sed -n "/^json_escape()/,/^}/p" "$1")"
+  raw=$(printf "bad\tname\001\"\\\\ok\n")
+  printf "{\"name\":\"%s\"}\n" "$(json_escape "$raw")"
+' _ "$MMOD/manager.sh" | python3 -c 'import json, sys; d = json.load(sys.stdin); assert "bad\tname" in d["name"] and "\\" in d["name"] and "ok" in d["name"]'
+# CLI strict unsigned --hidden-mask parsing must reject garbage, negative values & whitespace-prefixed signs
+must_fail "$REQ" set --device "$MBOOT/boot_a" --hidden-mask bad
+must_fail "$REQ" set --device "$MBOOT/boot_a" --hidden-mask -1
+must_fail "$REQ" set --device "$MBOOT/boot_a" --hidden-mask " +1"
+must_fail "$REQ" set --device "$MBOOT/boot_a" --hidden-mask " -18446744073709551614"
+must_fail $PY switch "$MBOOT/boot_a" -o "$TMP/bad-hm.img" --hidden-mask -1
+must_fail $PY switch "$MBOOT/boot_a" -o "$TMP/bad-hm.img" --hidden-mask " +1"
+must_fail $PY switch "$MBOOT/boot_a" -o "$TMP/bad-hm.img" --hidden-mask bad
+# Sync to inactive slot -> patched; changing timeout makes inactive slot stale
+run_mgr install-inactive >/dev/null
+run_mgr quick-status | grep -q '"ota_state":"pre_reboot_ota_patched"'
+run_mgr switch entry:1 0 >/dev/null
+run_mgr quick-status | grep -q '"ota_state":"pre_reboot_ota_stale"'
+run_mgr restore-inactive >/dev/null
+# Switch default back to Android, hide entry 1 -> setting hidden entry 1 as default must fail
+run_mgr switch entry:0 5 >/dev/null
+run_mgr set-hidden 1 1 >/dev/null
+must_fail run_mgr switch entry:1 0
+must_fail run_mgr switch entry:1 5
+run_mgr set-hidden 1 0 >/dev/null
+run_mgr switch entry:1 10 >/dev/null
 # Build a second module version MMOD2 with updated pogo_fw.lz4 (from pay2)
 MMOD2="$TMP/mmod2"
 mkdir -p "$MMOD2/bin" "$MMOD2/payload"
@@ -488,6 +559,8 @@ run_mgr2 quick-status > "$TMP/m-qs-upgraded.json"
 grep -q '"same_selector":true' "$TMP/m-qs-upgraded.json"
 grep -q '"same_pogo":true' "$TMP/m-qs-upgraded.json"
 grep -q '"target":2' "$TMP/m-qs-upgraded.json"
+grep -q '"default_entry":1' "$TMP/m-qs-upgraded.json"
+grep -q '"boot_timeout_sec":10' "$TMP/m-qs-upgraded.json"
 grep -q '"usb_charger_mode":true' "$TMP/m-qs-upgraded.json"
 # After quick-status writes last-check.json, fast-status skips redundant deep checks!
 run_mgr2 fast-status > "$TMP/m-fs-warm.json"
@@ -527,6 +600,16 @@ run_mgr3() {
 }
 must_fail run_mgr3 set-usb-charger 1
 run_mgr3 set-usb-charger 0 | grep -q '"usb_charger_mode":false'
+# Selector mismatch must block custom timeouts AND 0s direct boot to secondary OS (with or without explicit arg2),
+# while still allowing 0s direct Android, Android+5s menu, and 'menu'
+must_fail run_mgr3 switch entry:1 10
+must_fail run_mgr3 switch entry:0 10
+must_fail run_mgr3 switch entry:1 0
+must_fail run_mgr3 switch entry:1
+run_mgr3 switch entry:0 0 | grep -q '"boot_timeout_sec":0'
+run_mgr3 switch entry:0 | grep -q '"boot_timeout_sec":0'
+run_mgr3 switch menu | grep -q '"boot_timeout_sec":5'
+run_mgr3 switch entry:0 5 | grep -q '"boot_timeout_sec":5'
 # On stock BOOT, auto-upgrade-on-install MUST return skip:not_wrapped and leave BOOT untouched
 cp -f "$TMP/mfx/stock.img" "$MBOOT/boot_a"
 [ "$(run_mgr2 auto-upgrade-on-install "$MMOD/payload")" = "skip:not_wrapped" ]

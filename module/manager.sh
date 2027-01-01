@@ -33,7 +33,8 @@ OP_ERR="$OP_DIR/op.err"
 OP_PID="$OP_DIR/op.pid"
 
 json_escape() {
-  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r' '  '
+  _je_tab=$(printf '\t')
+  printf '%s' "$1" | sed "s/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g; s/$_je_tab/\\\\t/g" | tr '\001-\010\012-\037' '                              '
 }
 
 emit_op_lines_body() {
@@ -402,7 +403,7 @@ piano_fast_status() {
   unlocked=false
   piano_is_unlocked && unlocked=true
 
-  wrapped=false; entry_count=0; hidden_mask=0; usb_charger=false; chosen=0; tname=none; seq=0; gen=""; cbytes=0
+  wrapped=false; entry_count=0; hidden_mask=0; usb_charger=false; chosen=0; tname=none; def_entry=0; def_name=android; boot_timeout=5; seq=0; gen=""; cbytes=0
   same_selector=false; same_pogo=false; same_core=false
   entries_arr="[]"
   if info=$("$request" status --device "$bootdev" --payload-dir "$payload" 2>/dev/null); then
@@ -412,6 +413,9 @@ piano_fast_status() {
     usb_charger=$(json_field_bool "$info" usb_charger_mode)
     chosen=$(json_field_num "$info" target)
     tname=$(json_field_str "$info" target_name)
+    de=$(json_field_num "$info" default_entry); [ -n "$de" ] && def_entry="$de"
+    dn=$(json_field_str "$info" default_entry_name); [ -n "$dn" ] && def_name="$dn"
+    bt=$(json_field_num "$info" boot_timeout_sec); [ -n "$bt" ] && boot_timeout="$bt"
     seq=$(json_field_num "$info" sequence)
     gen=$(json_field_str "$info" generation)
     cbytes=$(json_field_num "$info" container_bytes)
@@ -480,13 +484,14 @@ piano_fast_status() {
     fast_ota_slot="$slot"
   fi
 
-  printf '{"operation":"fast-status","partial":%s,"needs_deep_check":%s,"boot_id":"%s","format":"PIANO-MULTIv2","wrapped":%s,"foreign_wrapper":false,"foreign_restorable":false,"legacy_format":"","entry_count":%s,"max_entries":6,"hidden_mask":%s,"usb_charger_mode":%s,"same_core":%s,"same_entries":true,"same_selector":%s,"same_pogo":%s,"kernel_matches_running":true,"needs_ota_update":false,"ota_signal":"%s","ota_state":"%s","ota_target_slot":"%s","boot_used_bytes":%s,"boot_free_bytes":%s,"boot_max_bytes":100663296,"boot_kernel_release":"%s","running_kernel_release":"%s","slot":"%s","other_slot":"%s","other_present":%s,"other_valid":%s,"other_wrapped":%s,"other_same_core":%s,"other_kernel_release":"%s","other_stock_sha256":"%s","can_patch_inactive":%s,"target":%s,"target_name":"%s","sequence":%s,"generation":"%s","selector_sha256":"%s","unlocked":%s,"module_version":"%s","entries":%s,"config_entries":%s}\n' \
+  printf '{"operation":"fast-status","partial":%s,"needs_deep_check":%s,"boot_id":"%s","format":"PIANO-MULTIv2","wrapped":%s,"foreign_wrapper":false,"foreign_restorable":false,"legacy_format":"","entry_count":%s,"max_entries":6,"hidden_mask":%s,"usb_charger_mode":%s,"same_core":%s,"same_entries":true,"same_selector":%s,"same_pogo":%s,"kernel_matches_running":true,"needs_ota_update":false,"ota_signal":"%s","ota_state":"%s","ota_target_slot":"%s","boot_used_bytes":%s,"boot_free_bytes":%s,"boot_max_bytes":100663296,"boot_kernel_release":"%s","running_kernel_release":"%s","slot":"%s","other_slot":"%s","other_present":%s,"other_valid":%s,"other_wrapped":%s,"other_same_core":%s,"other_kernel_release":"%s","other_stock_sha256":"%s","can_patch_inactive":%s,"target":%s,"target_name":"%s","default_entry":%s,"default_entry_name":"%s","boot_timeout_sec":%s,"sequence":%s,"generation":"%s","selector_sha256":"%s","unlocked":%s,"module_version":"%s","entries":%s,"config_entries":%s}\n' \
     "$partial" "$needs_deep" "$boot_id" "$wrapped" "${entry_count:-0}" "${hidden_mask:-0}" "$usb_charger" \
     "$same_core" "$same_selector" "$same_pogo" "$ota_signal" "$fast_ota" "$fast_ota_slot" \
-    "$used_est" "$free_est" "$boot_rel" "$run_rel" "$slot" "$other_slot" \
+    "$used_est" "$free_est" "$(json_escape "$boot_rel")" "$(json_escape "$run_rel")" "$slot" "$other_slot" \
     "$other_present" "$other_valid" "$other_wrapped" "$other_same_core" \
-    "$other_rel" "$other_stock_sha" "$can_patch_inactive" \
-    "${chosen:-0}" "${tname:-none}" "${seq:-0}" "$gen" "$sel_sha" "$unlocked" "$mod_ver" \
+    "$(json_escape "$other_rel")" "$other_stock_sha" "$can_patch_inactive" \
+    "${chosen:-0}" "$(json_escape "${tname:-none}")" "${def_entry:-0}" "$(json_escape "${def_name:-android}")" "${boot_timeout:-5}" \
+    "${seq:-0}" "$gen" "$sel_sha" "$unlocked" "$(json_escape "$mod_ver")" \
     "$entries_arr" "$cfg_json"
 }
 
@@ -528,11 +533,17 @@ piano_quick_status() {
 
   chosen=$(json_field_num "$full" target)
   tname=$(json_field_str "$full" target_name)
+  def_entry=$(json_field_num "$full" default_entry)
+  def_name=$(json_field_str "$full" default_entry_name)
+  boot_timeout=$(json_field_num "$full" boot_timeout_sec)
   seq=0; gen=$(json_field_str "$full" generation)
   if [ "$wrapped" = "true" ]; then
     if info=$("$request" status --device "$bootdev" 2>/dev/null); then
       chosen=$(json_field_num "$info" target)
       tname=$(json_field_str "$info" target_name)
+      de=$(json_field_num "$info" default_entry); [ -n "$de" ] && def_entry="$de"
+      dn=$(json_field_str "$info" default_entry_name); [ -n "$dn" ] && def_name="$dn"
+      bt=$(json_field_num "$info" boot_timeout_sec); [ -n "$bt" ] && boot_timeout="$bt"
       seq=$(json_field_num "$info" sequence)
       gen=$(json_field_str "$info" generation)
       hm=$(json_field_num "$info" hidden_mask)
@@ -546,7 +557,7 @@ piano_quick_status() {
   other_present=false; other_wrapped=false; other_foreign=false; other_foreign_restorable=false
   other_same_core=false; other_same_sel=false; other_same_pogo=false; other_gen=""
   other_rel=""; other_stock_sha=""; other_valid=false
-  other_target=""; other_hidden=""; other_usb_charger="false"
+  other_target=""; other_hidden=""; other_usb_charger="false"; other_timeout=""; other_def=""
   if [ -b "$other_bootdev" ] || { [ -n "${PIANO_BOOT_DIR:-}" ] && [ -f "$other_bootdev" ]; }; then
     other_present=true
     if "$request" status --device "$other_bootdev" >/dev/null 2>&1; then
@@ -570,6 +581,8 @@ piano_quick_status() {
       other_target=$(json_field_num "$ofull" target)
       other_hidden=$(json_field_num "$ofull" hidden_mask)
       other_usb_charger=$(json_field_bool "$ofull" usb_charger_mode)
+      other_timeout=$(json_field_num "$ofull" boot_timeout_sec)
+      other_def=$(json_field_num "$ofull" default_entry)
     fi
   fi
 
@@ -591,7 +604,8 @@ piano_quick_status() {
     if [ "$other_same_core" = true ] &&
        [ -n "$gen" ] && [ "$other_gen" = "$gen" ] &&
        [ -n "$chosen" ] && [ "$other_target" = "$chosen" ] && [ "$other_hidden" = "$hidden_mask" ] &&
-       [ "$other_usb_charger" = "$usb_charger" ]; then
+       [ "$other_usb_charger" = "$usb_charger" ] &&
+       [ "$other_timeout" = "${boot_timeout:-5}" ] && [ "$other_def" = "${def_entry:-0}" ]; then
       inactive_synced=true
     fi
   fi
@@ -648,7 +662,7 @@ piano_quick_status() {
     cfg_json=$(emit_config_entries_json)
   fi
 
-  qs_json=$(printf '{"operation":"quick-status","partial":false,"needs_deep_check":false,"boot_id":"%s","format":"PIANO-MULTIv2","wrapped":%s,"foreign_wrapper":%s,"foreign_restorable":%s,"legacy_format":"%s","entry_count":%s,"max_entries":6,"hidden_mask":%s,"usb_charger_mode":%s,"same_core":%s,"same_entries":%s,"same_selector":%s,"same_pogo":%s,"kernel_matches_running":%s,"needs_ota_update":%s,"ota_signal":"%s","ota_state":"%s","ota_target_slot":"%s","boot_used_bytes":%s,"boot_free_bytes":%s,"boot_max_bytes":%s,"boot_kernel_release":"%s","running_kernel_release":"%s","slot":"%s","other_slot":"%s","other_present":%s,"other_valid":%s,"other_wrapped":%s,"other_same_core":%s,"other_kernel_release":"%s","other_stock_sha256":"%s","can_patch_inactive":%s,"target":%s,"target_name":"%s","sequence":%s,"generation":"%s","selector_sha256":"%s","unlocked":%s,"module_version":"%s","entries":%s,"config_entries":%s}' \
+  qs_json=$(printf '{"operation":"quick-status","partial":false,"needs_deep_check":false,"boot_id":"%s","format":"PIANO-MULTIv2","wrapped":%s,"foreign_wrapper":%s,"foreign_restorable":%s,"legacy_format":"%s","entry_count":%s,"max_entries":6,"hidden_mask":%s,"usb_charger_mode":%s,"same_core":%s,"same_entries":%s,"same_selector":%s,"same_pogo":%s,"kernel_matches_running":%s,"needs_ota_update":%s,"ota_signal":"%s","ota_state":"%s","ota_target_slot":"%s","boot_used_bytes":%s,"boot_free_bytes":%s,"boot_max_bytes":%s,"boot_kernel_release":"%s","running_kernel_release":"%s","slot":"%s","other_slot":"%s","other_present":%s,"other_valid":%s,"other_wrapped":%s,"other_same_core":%s,"other_kernel_release":"%s","other_stock_sha256":"%s","can_patch_inactive":%s,"target":%s,"target_name":"%s","default_entry":%s,"default_entry_name":"%s","boot_timeout_sec":%s,"sequence":%s,"generation":"%s","selector_sha256":"%s","unlocked":%s,"module_version":"%s","entries":%s,"config_entries":%s}' \
     "$boot_id" "$wrapped" "$foreign" "$foreign_restorable" "$(json_escape "$legacy_fmt")" \
     "${entry_count:-0}" "${hidden_mask:-0}" "$usb_charger" \
     "$same_core" "$same_entries" "$same_selector" "$same_pogo" "$kmatch" "$needs_ota" \
@@ -657,7 +671,8 @@ piano_quick_status() {
     "$(json_escape "$boot_rel")" "$(json_escape "$run_rel")" \
     "$slot" "$other_slot" "$other_present" "$other_valid" "$other_wrapped" "$other_same_core" \
     "$(json_escape "$other_rel")" "$other_stock_sha" "$can_patch_inactive" \
-    "${chosen:-0}" "${tname:-none}" "${seq:-0}" "$gen" "$active_sel_sha" "$unlocked" "$mod_ver" \
+    "${chosen:-0}" "$(json_escape "${tname:-none}")" "${def_entry:-0}" "$(json_escape "${def_name:-android}")" "${boot_timeout:-5}" \
+    "${seq:-0}" "$gen" "$active_sel_sha" "$unlocked" "$(json_escape "$mod_ver")" \
     "$entries_arr" "$cfg_json")
   ( printf '%s\n' "$qs_json" > "$LAST_CHECK.tmp.$$" && mv -f "$LAST_CHECK.tmp.$$" "$LAST_CHECK" ) 2>/dev/null || true
   printf '%s\n' "$qs_json"
@@ -754,7 +769,7 @@ get_config_line_by_idx() {
 
 validate_entry_name_shell() {
   _raw="$1"
-  _trimmed=$(printf '%s' "$_raw" | sed 's/^ *//; s/ *$//; s/  */ /g')
+  _trimmed=$(printf '%s' "$_raw" | tr '\t' ' ' | sed 's/^ *//; s/ *$//; s/  */ /g')
   [ -n "$_trimmed" ] || { echo "条目名称不能为空。" >&2; return 1; }
   _upper=$(printf '%s' "$_trimmed" | tr 'a-z' 'A-Z')
   _bad=$(printf '%s' "$_upper" | tr -d 'A-Z0-9 _.+-')
@@ -800,7 +815,7 @@ get_live_entry_json() {
 
 live_entry_name_exists() {
   _linfo=$("$request" status --device "$bootdev" 2>/dev/null) || return 1
-  printf '%s' "$_linfo" | grep -qi "\"name\":\"$1\""
+  printf '%s' "$_linfo" | grep -qFi "\"name\":\"$1\""
 }
 
 emit_staged_result() {
@@ -818,10 +833,12 @@ emit_boot_op_result() {
 
 do_add_entry() {
   src="$1"; opt_name="${2:-}"; opt_icon="${3:-}"; opt_accent="${4:-}"; opt_dw="${5:-1}"; opt_sec="${6:-3}"
+  validate_user_path "$src"
+  src_base=$(basename "$src")
   is_live=false
   boot_is_wrapped && is_live=true
   if [ "$is_live" = "true" ]; then
-    op_log_init "准备新增 OS / UEFI 条目 ($src)"
+    op_log_init "准备新增 OS / UEFI 条目 ($src_base)"
     piano_check_unlocked
     live_info=$("$request" status --device "$bootdev" 2>/dev/null) || { op_log -1 "无法读取当前 BOOT"; exit 1; }
     live_cnt=$(json_field_num "$live_info" entry_count)
@@ -835,7 +852,6 @@ do_add_entry() {
   tmp_uefi=""
   trap 'rm -f "$tmp_conf" "$tmp_uefi"' EXIT
 
-  validate_user_path "$src"
   if [ -n "$opt_name" ]; then
     opt_name=$(validate_entry_name_shell "$opt_name") || { [ "$is_live" != "true" ] || op_log -1 "条目名称不合法"; exit 2; }
     if [ "$is_live" = "true" ]; then
@@ -851,9 +867,13 @@ do_add_entry() {
       fi
     fi
   fi
-  src_base=$(basename "$src")
   dw=1; [ "$opt_dw" != "0" ] || dw=0
-  new_key="custom-$(date +%s)"
+  new_key="custom-$(date +%s)-$$"
+  _ksuf=0
+  while [ -e "$ENTRIES_DIR/$new_key.uefi" ] || [ -e "$ENTRIES_DIR/$new_key.tmp.$$" ]; do
+    _ksuf=$((_ksuf + 1))
+    new_key="custom-$(date +%s)-$$-${_ksuf}"
+  done
   tmp_uefi="$ENTRIES_DIR/$new_key.tmp.$$"
   final_uefi="$ENTRIES_DIR/$new_key.uefi"
 
@@ -1183,7 +1203,8 @@ case "$operation" in
     info=$(piano_quick_status)
     ota_st=$(json_field_str "$info" ota_state)
     ec=$(json_field_num "$info" entry_count)
-    tname=$(json_field_str "$info" target_name)
+    def_nm=$(json_field_str "$info" default_entry_name)
+    bt_sec=$(json_field_num "$info" boot_timeout_sec)
     echo "Piano 统一多系统引导助手 (MultiBoot v2)"
     echo "当前槽位: $slot | 非活动槽位: $other_slot | 已装载系统条目: ${ec:-0}/6"
     case "$ota_st" in
@@ -1200,17 +1221,58 @@ case "$operation" in
       migrate_multiboot)
         echo "当前状态: 检测到可无损迁移的 SunUEFI 合体引导，打开 WebUI 可一键升级至 MultiBoot v2。" ;;
       *)
-        if [ "$tname" = "menu" ] || [ -z "$tname" ]; then
-          echo "启动策略: 开机弹出多系统选单（按住音量键可强制显示全部条目）"
+        _vis_cnt=$(printf '%s' "$st" | grep -o '"hidden":false' | wc -l | tr -d ' ')
+        if [ "${_vis_cnt:-2}" -lt 2 ]; then
+          echo "启动策略: 次级条目已全部隐藏，开机将跳过按键检测直进 ${def_nm:-android}"
+        elif [ "${bt_sec:-5}" = "0" ]; then
+          if [ "$(json_field_bool "$st" same_selector)" = "false" ]; then
+            echo "启动策略: 0 秒跳过选单直进 ${def_nm:-android}（当前为旧版引导组件，同步前开机按音量键进入选单）"
+          else
+            echo "启动策略: 0 秒跳过选单直进 ${def_nm:-android}（开机持续单按电源键至底部进度走满可进入选单）"
+          fi
         else
-          echo "启动策略: 直进 $tname（开机按住音量键可唤出完整选单）"
+          echo "启动策略: 开机选单 ${bt_sec:-5} 秒后自动启动 ${def_nm:-android}"
         fi ;;
     esac
     ;;
   switch|switch-reboot)
     [ -n "$arg1" ] || { echo "缺少目标参数" >&2; exit 2; }
     op_log_init "正在写入开机目标: $arg1 ($bootdev)"
-    res=$("$request" set --device "$bootdev" --target "$arg1")
+    _tlow=$(printf '%s' "$arg1" | tr 'A-Z' 'a-z')
+    if [ -n "$arg2" ]; then
+      case "$arg2" in
+        ''|*[!0-9]*) echo "倒计时秒数必须为 0 到 60 之间的整数。" >&2; exit 2 ;;
+      esac
+      [ "$arg2" -ge 0 ] && [ "$arg2" -le 60 ] || { echo "倒计时秒数必须为 0 到 60 之间的整数。" >&2; exit 2; }
+      _eff_to="$arg2"
+    elif [ "$_tlow" = "menu" ]; then
+      _eff_to=5
+    else
+      _eff_to=0
+    fi
+    need_new_sel=true
+    if [ "$_eff_to" = "0" ]; then
+      case "$_tlow" in
+        entry:0|android) need_new_sel=false ;;
+      esac
+    elif [ "$_eff_to" = "5" ]; then
+      case "$_tlow" in
+        menu|entry:0|android) need_new_sel=false ;;
+      esac
+    fi
+    if [ "$need_new_sel" = true ]; then
+      st_chk=$("$request" status --device "$bootdev" --payload-dir "$payload" 2>/dev/null || true)
+      if [ "$(json_field_bool "$st_chk" wrapped)" != true ] ||
+         [ "$(json_field_bool "$st_chk" same_selector)" != true ]; then
+        echo "当前槽位 BOOT 中的引导组件（selector.bin）与当前模块不一致，请先同步引导组件后再设置该启动方式。" >&2
+        exit 1
+      fi
+    fi
+    if [ -n "$arg2" ]; then
+      res=$("$request" set --device "$bootdev" --target "$arg1" --timeout "$arg2")
+    else
+      res=$("$request" set --device "$bootdev" --target "$arg1")
+    fi
     if [ "$operation" = "switch-reboot" ]; then
       op_log 99 "启动方式已写入，1 秒后自动重启设备..."
       (sleep 1; /system/bin/reboot) 9>&- >/dev/null 2>&1 </dev/null &
@@ -1222,7 +1284,18 @@ case "$operation" in
     ;;
   set-hidden)
     case "$arg1" in [1-5]) ;; *) echo "仅次级条目 1..5 支持显示/隐藏（Android 条目 0 不可隐藏）。" >&2; exit 2 ;; esac
+    st_chk=$("$request" status --device "$bootdev" 2>/dev/null || true)
+    ent_cnt=$(json_field_num "$st_chk" entry_count)
+    if [ -z "$ent_cnt" ] || [ "$arg1" -ge "$ent_cnt" ]; then
+      echo "目标条目 #$arg1 不存在（当前仅安装 ${ent_cnt:-0} 个条目）。" >&2
+      exit 2
+    fi
     if [ "$arg2" = "1" ] || [ "$arg2" = "true" ]; then
+      cur_def=$(json_field_num "$st_chk" default_entry)
+      if [ "$cur_def" = "$arg1" ]; then
+        echo "当前默认启动条目无法隐藏，请先在「启动选择」切换其他默认系统。" >&2
+        exit 2
+      fi
       op_log_init "原子隐藏选单条目 #$arg1 (仅修改 4 KiB 请求页)"
       out=$("$request" set --device "$bootdev" --hide "$arg1")
     else
@@ -1296,7 +1369,8 @@ case "$operation" in
     [ -b "$other_bootdev" ] || { [ -n "${PIANO_BOOT_DIR:-}" ] && [ -f "$other_bootdev" ]; } || { op_log -1 "找不到非活动槽位: $other_bootdev"; echo "找不到非活动槽位块设备: $other_bootdev" >&2; exit 1; }
     sig=$(detect_ab_ota_signal)
     [ "$sig" != "in_progress" ] || { op_log -1 "OTA 正在后台写入中"; echo "OTA 正在后台写入非活动槽位，请等待系统提示重启后再执行！" >&2; exit 1; }
-    tgt=menu
+    tgt=entry:0
+    to_sec=5
     hmask=0
     uchg=0
     if boot_is_wrapped; then
@@ -1304,24 +1378,24 @@ case "$operation" in
         echo "无法读取当前槽位的启动目标和隐藏状态。" >&2
         exit 1
       }
-      current_target=$(json_field_num "$active_info" target)
+      cur_def=$(json_field_num "$active_info" default_entry)
+      cur_to=$(json_field_num "$active_info" boot_timeout_sec)
       hmask=$(json_field_num "$active_info" hidden_mask)
       [ "$(json_field_bool "$active_info" usb_charger_mode)" = true ] && uchg=1
-      [ -n "$current_target" ] && [ -n "$hmask" ] || {
+      [ -n "$cur_def" ] && [ -n "$cur_to" ] && [ -n "$hmask" ] || {
         echo "无法读取当前槽位的启动目标和隐藏状态。" >&2
         exit 1
       }
-      if [ "$current_target" -ge 1 ]; then
-        tgt="entry:$((current_target - 1))"
-      fi
+      tgt="entry:$cur_def"
+      to_sec="$cur_to"
       out=$("$repack" install --device "$other_bootdev" --payload-dir "$payload" \
         --entries-from-boot "$bootdev" \
-        --target "$tgt" --hidden-mask "$hmask" --usb-charger "$uchg" --execute)
+        --target "$tgt" --timeout "$to_sec" --hidden-mask "$hmask" --usb-charger "$uchg" --execute)
     else
       prune_missing_entry_paths 2>/dev/null || true
       out=$("$repack" install --device "$other_bootdev" --payload-dir "$payload" \
         --entries-file "$ENTRIES_CONF" \
-        --target "$tgt" --hidden-mask "$hmask" --usb-charger "$uchg" --execute)
+        --target "$tgt" --timeout "$to_sec" --hidden-mask "$hmask" --usb-charger "$uchg" --execute)
     fi
     prep_sha=$(json_field_str "$out" stock_sha256)
     [ "${#prep_sha}" -eq 64 ] || { echo "非活动槽位已写入，但缺少原厂 BOOT 校验值。" >&2; exit 1; }

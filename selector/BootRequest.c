@@ -18,6 +18,54 @@ uint32_t PianoBootRequestCrc32(const void *Record) {
   return ~Crc;
 }
 
+int PianoBootRequestFlagsValid(uint32_t Flags) {
+  if ((Flags & ~PIANO_BOOT_REQ_FLAG_MASK) != 0U) return 0;
+  if (Flags & PIANO_BOOT_REQ_FLAG_TIMEOUT_SET) {
+    uint32_t Sec = (Flags & PIANO_BOOT_REQ_TIMEOUT_MASK) >> PIANO_BOOT_REQ_TIMEOUT_SHIFT;
+    if (Sec > PIANO_BOOT_TIMEOUT_MAX_SEC) return 0;
+  } else {
+    if ((Flags & PIANO_BOOT_REQ_TIMEOUT_MASK) != 0U) return 0;
+  }
+  return 1;
+}
+
+unsigned PianoBootRequestDefaultEntry(unsigned Target, unsigned EntryCount) {
+  unsigned MaxTarget = (EntryCount >= 1U && EntryCount <= PIANO_BOOT_REQUEST_MAX)
+                         ? EntryCount : PIANO_BOOT_REQUEST_MAX;
+  if (Target >= PIANO_BOOT_REQUEST_ENTRY_BASE && Target <= MaxTarget) {
+    return Target - PIANO_BOOT_REQUEST_ENTRY_BASE;
+  }
+  return 0U;
+}
+
+unsigned PianoBootRequestTimeoutSec(unsigned Target, uint32_t Flags) {
+  if (Flags & PIANO_BOOT_REQ_FLAG_TIMEOUT_SET) {
+    uint32_t Sec = (Flags & PIANO_BOOT_REQ_TIMEOUT_MASK) >> PIANO_BOOT_REQ_TIMEOUT_SHIFT;
+    return (Sec <= PIANO_BOOT_TIMEOUT_MAX_SEC) ? (unsigned)Sec : PIANO_BOOT_TIMEOUT_DEFAULT_SEC;
+  }
+  return (Target == PIANO_BOOT_REQUEST_MENU) ? PIANO_BOOT_TIMEOUT_DEFAULT_SEC : 0U;
+}
+
+void PianoBootRequestNormalize(unsigned DefaultEntryIdx, unsigned TimeoutSec,
+                               uint32_t BaseFlags,
+                               unsigned *TargetOut, uint32_t *FlagsOut) {
+  uint32_t CleanBase = BaseFlags & PIANO_BOOT_REQ_FLAG_USB_CHARGER;
+  if (TimeoutSec > PIANO_BOOT_TIMEOUT_MAX_SEC) TimeoutSec = PIANO_BOOT_TIMEOUT_DEFAULT_SEC;
+  if (TimeoutSec == 0U) {
+    if (TargetOut) *TargetOut = DefaultEntryIdx + PIANO_BOOT_REQUEST_ENTRY_BASE;
+    if (FlagsOut) *FlagsOut = CleanBase;
+  } else if (DefaultEntryIdx == 0U && TimeoutSec == PIANO_BOOT_TIMEOUT_DEFAULT_SEC) {
+    if (TargetOut) *TargetOut = PIANO_BOOT_REQUEST_MENU;
+    if (FlagsOut) *FlagsOut = CleanBase;
+  } else {
+    if (TargetOut) *TargetOut = DefaultEntryIdx + PIANO_BOOT_REQUEST_ENTRY_BASE;
+    if (FlagsOut) {
+      *FlagsOut = CleanBase | PIANO_BOOT_REQ_FLAG_TIMEOUT_SET |
+                  (((uint32_t)TimeoutSec << PIANO_BOOT_REQ_TIMEOUT_SHIFT) & PIANO_BOOT_REQ_TIMEOUT_MASK);
+    }
+  }
+}
+
 static int Valid(const uint8_t *P, const uint8_t Generation[16], unsigned MaxTarget,
                  uint64_t *Sequence, unsigned *Target, uint32_t *HiddenMask, uint32_t *Flags) {
   static const uint8_t Magic[16] = "PIANO-NEXTv1\0\0\0";
@@ -39,7 +87,7 @@ static int Valid(const uint8_t *P, const uint8_t Generation[16], unsigned MaxTar
   } else {
     HMask = Le32(P + 56) & ~1U;
     RFlags = Le32(P + 60);
-    if ((RFlags & ~PIANO_BOOT_REQ_FLAG_MASK) != 0U) return 0;
+    if (!PianoBootRequestFlagsValid(RFlags)) return 0;
   }
   *Sequence = Le64(P + 24);
   *Target = Le32(P + 32);

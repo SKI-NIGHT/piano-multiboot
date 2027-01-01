@@ -187,6 +187,7 @@ static size_t collect_sorted_spans(void *domain, arena_span *spans) {
     efi_arena_primary(domain, &pview);
     uint64_t pbase = mm_pinned_phys(pview.memory);
     uint64_t pend = pbase + ((uint64_t)pview.pages << 12);
+    if (pend < pbase) return MAX_ARENAS + 1U;
     bool pinserted = false;
 
     for (klist *n = list_first(DOM_ARENAS(domain)); n; n = (klist *)n->next) {
@@ -194,42 +195,47 @@ static size_t collect_sorted_spans(void *domain, arena_span *spans) {
         efi_arena_extra(domain, n, &eview);
         uint64_t ebase = mm_pinned_phys(eview.memory);
         uint64_t eend = ebase + ((uint64_t)eview.pages << 12);
+        if (eend < ebase) return MAX_ARENAS + 1U;
         if (!pinserted && pbase < ebase) {
             if (nspans >= MAX_ARENAS) return MAX_ARENAS + 1U;
+            if (nspans > 0 && spans[nspans - 1].end > pbase) return MAX_ARENAS + 1U;
             spans[nspans++] = (arena_span){ .base = pbase, .end = pend, .view = pview };
             pinserted = true;
         }
         if (nspans >= MAX_ARENAS) return MAX_ARENAS + 1U;
+        if (nspans > 0 && spans[nspans - 1].end > ebase) return MAX_ARENAS + 1U;
         spans[nspans++] = (arena_span){ .base = ebase, .end = eend, .view = eview };
     }
     if (!pinserted) {
         if (nspans >= MAX_ARENAS) return MAX_ARENAS + 1U;
+        if (nspans > 0 && spans[nspans - 1].end > pbase) return MAX_ARENAS + 1U;
         spans[nspans++] = (arena_span){ .base = pbase, .end = pend, .view = pview };
     }
     return nspans;
 }
 
-static void push_merged(efi_memory_descriptor *out, size_t *cnt, size_t cap,
+static bool push_merged(efi_memory_descriptor *out, size_t *cnt, size_t cap,
                         uint32_t type, uint64_t start, uint64_t pages, uint64_t attr) {
     if (!pages)
-        return;
+        return true;
     if (*cnt > 0) {
         efi_memory_descriptor *prev = &out[*cnt - 1];
         if (prev->type == type && prev->attribute == attr &&
             prev->physical_start + (prev->pages << 12) == start) {
             prev->pages += pages;
-            return;
+            return true;
         }
     }
-    if (*cnt < cap) {
-        efi_memory_descriptor *d = &out[(*cnt)++];
-        d->type = type;
-        d->pad = 0;
-        d->physical_start = start;
-        d->virtual_start = 0;
-        d->pages = pages;
-        d->attribute = attr;
-    }
+    if (*cnt >= cap)
+        return false;
+    efi_memory_descriptor *d = &out[(*cnt)++];
+    d->type = type;
+    d->pad = 0;
+    d->physical_start = start;
+    d->virtual_start = 0;
+    d->pages = pages;
+    d->attribute = attr;
+    return true;
 }
 
 size_t fast_merge_map(const efi_memory_descriptor *old_map, size_t old_cnt,
@@ -248,23 +254,27 @@ size_t fast_merge_map(const efi_memory_descriptor *old_map, size_t old_cnt,
         while (cur < dend) {
             while (s < nspans && spans[s].end <= cur) {
                 while (f < fresh_cnt && fresh[f].physical_start < spans[s].end) {
-                    push_merged(out, &out_cnt, out_cap, fresh[f].type,
-                                fresh[f].physical_start, fresh[f].pages, fresh[f].attribute);
+                    if (!push_merged(out, &out_cnt, out_cap, fresh[f].type,
+                                     fresh[f].physical_start, fresh[f].pages, fresh[f].attribute))
+                        return (size_t)-1;
                     f++;
                 }
                 s++;
             }
             if (s >= nspans || spans[s].base >= dend) {
-                push_merged(out, &out_cnt, out_cap, dtype, cur, (dend - cur) >> 12, dattr);
+                if (!push_merged(out, &out_cnt, out_cap, dtype, cur, (dend - cur) >> 12, dattr))
+                    return (size_t)-1;
                 cur = dend;
             } else {
                 if (cur < spans[s].base) {
-                    push_merged(out, &out_cnt, out_cap, dtype, cur, (spans[s].base - cur) >> 12, dattr);
+                    if (!push_merged(out, &out_cnt, out_cap, dtype, cur, (spans[s].base - cur) >> 12, dattr))
+                        return (size_t)-1;
                     cur = spans[s].base;
                 }
                 while (f < fresh_cnt && fresh[f].physical_start < spans[s].end) {
-                    push_merged(out, &out_cnt, out_cap, fresh[f].type,
-                                fresh[f].physical_start, fresh[f].pages, fresh[f].attribute);
+                    if (!push_merged(out, &out_cnt, out_cap, fresh[f].type,
+                                     fresh[f].physical_start, fresh[f].pages, fresh[f].attribute))
+                        return (size_t)-1;
                     f++;
                 }
                 if (dend <= spans[s].end) {
@@ -277,8 +287,9 @@ size_t fast_merge_map(const efi_memory_descriptor *old_map, size_t old_cnt,
         }
     }
     while (f < fresh_cnt) {
-        push_merged(out, &out_cnt, out_cap, fresh[f].type,
-                    fresh[f].physical_start, fresh[f].pages, fresh[f].attribute);
+        if (!push_merged(out, &out_cnt, out_cap, fresh[f].type,
+                         fresh[f].physical_start, fresh[f].pages, fresh[f].attribute))
+            return (size_t)-1;
         f++;
     }
     return out_cnt;
@@ -398,26 +409,29 @@ uint64_t fast_walk_memory_map(void *domain, efi_memory_map_emit emit, void *data
 
                 size_t out_cnt = fast_merge_map(old_map, old_cnt, spans, nspans, fresh, filled, out, out_cap);
                 if (fresh) free(fresh);
-                free(old_map);
-                DOM_MAP_CACHE(domain) = out;
-                DOM_MAP_CACHE_CNT(domain) = out_cnt;
-                DOM_MAP_CACHE_KEY(domain) = stable;
-                DOM_MAP_CACHE_IVER(domain) = 0ULL;
-                fast_state.prev_cnt = nspans;
-                for (size_t a = 0; a < nspans; a++)
-                    fast_state.prev_bases[a] = spans[a].base;
-                mutex_unlock(DOM_LOCK(domain));
+                if (out_cnt != (size_t)-1) {
+                    free(old_map);
+                    DOM_MAP_CACHE(domain) = out;
+                    DOM_MAP_CACHE_CNT(domain) = out_cnt;
+                    DOM_MAP_CACHE_KEY(domain) = stable;
+                    DOM_MAP_CACHE_IVER(domain) = 0ULL;
+                    fast_state.prev_cnt = nspans;
+                    for (size_t a = 0; a < nspans; a++)
+                        fast_state.prev_bases[a] = spans[a].base;
+                    mutex_unlock(DOM_LOCK(domain));
 
-                for (size_t i = 0; emit && i < out_cnt; i++) {
-                    if (emit(&out[i], i, data)) {
-                        mutex_unlock(efi_map_snapshot_lock);
-                        return EFI_INVALID_PARAMETER;
+                    for (size_t i = 0; emit && i < out_cnt; i++) {
+                        if (emit(&out[i], i, data)) {
+                            mutex_unlock(efi_map_snapshot_lock);
+                            return EFI_INVALID_PARAMETER;
+                        }
                     }
+                    *count = out_cnt;
+                    *key = stable;
+                    mutex_unlock(efi_map_snapshot_lock);
+                    return EFI_SUCCESS;
                 }
-                *count = out_cnt;
-                *key = stable;
-                mutex_unlock(efi_map_snapshot_lock);
-                return EFI_SUCCESS;
+                fresh = NULL;
             }
             if (fresh) free(fresh);
             if (out) free(out);
@@ -498,9 +512,12 @@ static int nanosic_bg_worker(void *arg) {
 
 __attribute__((section(".blk_c")))
 int async_nanosic_probe(void *client, const void *id) {
+    /* Atomically claim the single background slot; if already busy, run synchronously
+     * so we never clobber an active worker's client/id or prematurely clear nanosic_busy. */
+    if (__atomic_exchange_n(&v3_ctrl.nanosic_busy, 1U, __ATOMIC_ACQ_REL) != 0U)
+        return orig_nanosic_probe_tramp(client, id);
     v3_ctrl.nanosic_client = client;
     v3_ctrl.nanosic_id = id;
-    __atomic_store_n(&v3_ctrl.nanosic_busy, 1U, __ATOMIC_RELEASE);
     void *t = task_create_kernel("nanosic-bg", nanosic_bg_worker, NULL);
     if (t && task_start(t) == 0)
         return 0;

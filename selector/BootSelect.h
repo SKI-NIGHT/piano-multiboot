@@ -3,6 +3,7 @@
 #define PIANO_BOOT_SELECT_H
 #include <stddef.h>
 #include <stdint.h>
+#include "EarlyPogo.h"
 
 #define PIANO_MAX_ENTRIES             6U /* Entry 0 = Stock Android, Entries 1..5 = dynamic UEFI/AuxOS */
 #define PIANO_SELECT_INVALID_METADATA (-1)
@@ -142,13 +143,33 @@ int PianoBootSelectColdUsbFromFdt(const void *Fdt, size_t Available);
 int PianoBootSelectInjectChargerInPlace(void *Fdt, size_t FdtAvailable,
   uint8_t *InitrdBuf, uint64_t InitrdPhys, size_t InitrdCap);
 int PianoEarlyKeysAllowed(const void *Fdt);
+#define PIANO_HOLD_SILENT  0
+#define PIANO_HOLD_DRAW    1
+#define PIANO_HOLD_ABORT   2
+#define PIANO_HOLD_CONFIRM 3
+
+typedef struct {
+  uint8_t BadKeyStreak;
+  uint8_t ReadFailStreak;
+  uint8_t Drawing;
+} PIANO_POWER_HOLD_SM;
+
+int PianoPowerHoldStep(PIANO_POWER_HOLD_SM *Sm, uint64_t ElapsedTicks,
+  uint64_t DebounceTicks, uint64_t TotalTicks,
+  int SampleOk, uint8_t KeyBits, unsigned *OutPermille);
+
 void PianoEarlyDrawSplash(const void *Fdt);
 void PianoEarlyShowError(const char *Message);
 void PianoEarlyStatus(const char *Message, unsigned Percent);
+int PianoEarlyConfirmPowerHold(const void *Fdt, uint64_t SelectorStart, uint64_t SelectorBytes,
+  const uint8_t *PogoFwLz4, size_t PogoFwLz4Bytes, PIANO_EARLY_POGO *PogoOut,
+  PIANO_EARLY_MMU_STATE *MmuOut);
 unsigned PianoEarlyChoose(const void *Fdt, const PIANO_MULTI_META *Meta,
   uint32_t HiddenMask, unsigned DefaultEntryIdx,
+  unsigned TimeoutSec, int StartPaused,
   uint64_t SelectorStart, uint64_t SelectorBytes,
-  const uint8_t *PogoFwLz4, size_t PogoFwLz4Bytes);
+  const uint8_t *PogoFwLz4, size_t PogoFwLz4Bytes,
+  PIANO_EARLY_POGO *PreinitPogo, PIANO_EARLY_MMU_STATE *PreinitMmu);
 void PianoBootSelectCleanPoC(void *Start, uint64_t Bytes);
 void PianoBootSelectCleanInvalPoC(void *Start, uint64_t Bytes);
 void PianoEarlyMmuDisable(const PIANO_EARLY_MMU_STATE *State,

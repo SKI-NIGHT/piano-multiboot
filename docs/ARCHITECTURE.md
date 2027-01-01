@@ -1,5 +1,7 @@
 # Piano MultiBoot v2 Architecture & Binary Specification
 
+> Looking for installation and usage instructions? See [README.md](../README.md) ([English](../README.en.md)). This document is the developer reference for on-partition binary formats and runtime protocols.
+
 This document describes the on-partition binary layout and runtime protocols shared identically by:
 
 - `selector/` (AArch64 bare-metal Pre-UEFI selector)
@@ -87,13 +89,15 @@ Two consecutive 4 KiB pages at `PAGE + align4K(OriginalImageSize)` implement pow
 - `0..15`: `"PIANO-NEXTv1\0\0\0\0"`
 - `16..23`: `Version` (`2` when `RequestFlags == 0`, `3` when `RequestFlags != 0`), `RecordBytes=64`
 - `24..31`: Monotonic `Sequence` (`uint64`)
-- `32..35`: `Target` (`0` = interactive menu, `1..6` = direct-boot `Entries[Target - 1]`)
+- `32..35`: `Target` (`0` = interactive menu defaulting to Entry `0`, `1..6` = default `Entries[Target - 1]`)
 - `36..39`: IEEE CRC32 over bytes `0..63` (with bytes `36..39` zeroed)
 - `40..55`: `Generation[16]` (must equal `BundleSha256[0..15]`)
-- `56..59`: `HiddenMask` (`uint32`; bit `i` hides `Entries[i]` in chooser, bit `0` always forced `0`)
-- `60..63`: `RequestFlags` (`uint32`; v2 requires `0`; v3 bit `0` = `USB_CHARGER` off-mode charging intercept on cold USB/DC charger wakeup via `bootinfo.pureason`, injecting `androidboot.mode = "charger"` into `initrd` `bootconfig` and booting Entry `0`)
+- `56..59`: `HiddenMask` (`uint32`; bit `i` hides `Entries[i]` in chooser, bit `0` always forced `0`; strictly interlocked with the default boot target across WebUI, CLI, and runtime fallback)
+- `60..63`: `RequestFlags` (`uint32`; v2 requires `0`; v3 fields):
+  - bit `0` (`1U << 0`): `USB_CHARGER` off-mode charging intercept on cold USB/DC charger wakeup via `bootinfo.pureason`, injecting `androidboot.mode = "charger"` into `initrd` `bootconfig` and booting Entry `0`
+  - bit `1` (`1U << 1`): `TIMEOUT_SET` — when set, bits `8..15` encode `TimeoutSec` (`0..60`; `0` = skip menu for direct boot, `1..60` = interactive menu countdown). Canonicalization (`Android + 5s -> Target=0, TIMEOUT_SET=0`; `any + 0s -> Target=idx+1, TIMEOUT_SET=0`) preserves wire compatibility with older selectors.
 
-On read, both pages are independently verified against `Generation` and CRC32; the valid page with the higher `Sequence` wins. Holding any volume key during boot overrides `Target`, `HiddenMask`, and `USB_CHARGER`.
+On read, both pages are independently verified against `Generation` and CRC32; the valid page with the higher `Sequence` wins. `HiddenMask` is strictly respected at boot (hidden entries are never displayed; if fewer than 2 entries are visible, the chooser and key-hold check are skipped). Holding **only the Power key** at startup bypasses the `USB_CHARGER` intercept, and in `0s` direct-boot mode (when `>= 2` entries are visible) a continuous single-key Power hold (`250 ms` silent debounce + `1250 ms` visual progress overlay = `1.5 s` total, overlapping non-blocking WN8030 keyboard pre-initialization, with release debounce and transient SPMI fault tolerance) opens the chooser in paused mode (`StartPaused = 1`). Releasing early or pressing a combo key restores the original splash pixels and proceeds directly to the default OS.
 
 ---
 

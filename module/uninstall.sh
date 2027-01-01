@@ -23,5 +23,9 @@ else
   echo "Piano MultiBoot: 当前 BOOT 非本模块包装，保持原样。"
 fi
 }
-mkdir -p /data/adb/piano-multiboot || exit 1
-restore_on_uninstall 9>/data/adb/piano-multiboot/entries.lock
+LOCK_DIR="/data/adb/piano-multiboot"
+if ! mkdir -p "$LOCK_DIR" 2>/dev/null || ! ( : >> "$LOCK_DIR/entries.lock" ) 2>/dev/null; then
+  LOCK_DIR="/dev/.piano-multiboot-op"
+  mkdir -p "$LOCK_DIR" 2>/dev/null || exit 1
+fi
+restore_on_uninstall 9>"$LOCK_DIR/entries.lock"

@@ -4,376 +4,404 @@ const MODULE_ACTION = '/system/bin/sh /data/adb/modules/piano_multiboot/action.s
 
 const I18N = {
   zh: {
-    subtitle: 'Xiaomi Pad 8 Pro · MultiBoot v2',
+    subtitle: '小米平板 8 Pro · 多系统引导',
     reading: '正在读取状态…',
-    deepChecking: '后台校验 OTA / 完整性…',
-    slotPrefix: '槽位 ',
+    deepChecking: '后台检查系统状态…',
+    slotPrefix: '当前槽位 ',
     navBoot: '启动选择',
-    navEntries: '条目管理',
-    bootCapLbl: 'BOOT 分区空间 (96 MB)',
-    bootTitle: '默认启动条目',
-    bootSub: '选择下次开机的默认启动项',
-    bootVolHint: '开机logo出现后按任意音量键可进入多系统选单',
-    usbChargerTitle: '关机插电自动进入充电模式',
-    usbChargerDesc: '其他系统关机或拔线关机后插电，直接进入原厂充电界面（长按电源键正常开机）',
-    usbChargerNeedCore: '当前 BOOT 中的多系统 Selector 与模块版本不一致，请先同步上方引导组件后再启用',
-    usbChargerChecking: '正在校验引导组件版本…',
-    usbChargerOnOk: '已开启关机插电自动充电模式',
-    usbChargerOffOk: '已关闭关机插电自动充电模式（恢复官方插电自动开机）',
-    gotoEntries: '管理条目 ›',
-    gotoEntriesImport: '前往条目管理导入镜像',
-    gotoEntriesManage: '管理待安装条目',
-    capStagedNote: '尚未写入 BOOT · 待安装队列已选 {count} 项（约 {size}），点击上方「{action}」即可生效',
-    capStagedNoActionNote: '尚未写入 BOOT · 待安装队列已选 {count} 项（约 {size}）',
-    capEmptyNote: '尚未安装多系统引导 · 点击下方「+ 新增」导入首个 UEFI / 系统镜像',
-    capEmptyMigrateNote: '当前为 SunUEFI 合体引导 · 可直接点击上方「立即升级」保留 LINUX，或点下方「+ 新增」添加其他镜像',
-    capForeignNote: '检测到不支持的外部引导，请先刷回同版本原厂 BOOT 再安装 MultiBoot v2',
-    optMenu: '多系统选单',
-    optMenuDesc: '5 秒自动进 Android',
-    routeDefaultPrefix: '默认 ',
-    tileKindAndroid: '原厂 Android GKI',
-    tileKindAuxos: 'AuxiliaryOS · Windows',
-    tileKindSunuefi: 'SunUEFI · Linux',
-    tileKindUefi: 'UEFI 镜像',
-    tileHiddenDesc: '选单中已隐藏（设为默认仍可直接启动）',
-    saveOnly: '保存',
+    navEntries: '系统管理',
+    bootCapLbl: '启动分区空间 (96 MB)',
+    bootTitle: '默认启动',
+    bootSub: '选择开机默认进入的系统，以及选单停留几秒',
+    bootTimeoutTitle: '开机选单等待时间',
+    bootTimeoutSub: '设为 0 秒跳过选单直接开机；设为 1~60 秒显示选单并倒计时',
+    secUnit: '秒',
+    presetDirect: '0秒 · 直进',
+    preset3s: '3秒',
+    preset5s: '5秒',
+    preset10s: '10秒',
+    bootTimeoutInvalid: '请输入 0 到 60 之间的整数',
+    bootTimeoutNeedCore: '引导程序有新版本，请先点上方「更新引导」再使用这项设置',
+    bootTimeoutChecking: '正在检查引导版本…',
+    bootVolHint: '0 秒直进：开机亮屏后一直按住电源键约 1.5 秒，等底部进度条走满就会打开选单',
+    bootVolHintLegacy: '当前还是旧版引导程序，更新前仍通过开机按音量键进入选单',
+    bootAllHiddenHint: '其他系统已全部隐藏，开机将直接进入安卓系统',
+    bootMenuHint: '开机显示选单 {sec} 秒，默认选中 {name}，倒计时结束自动进入',
+    usbChargerTitle: '关机插电仅充电（不自动开机）',
+    usbChargerDesc: '关机后插上充电器直接显示充电画面，不会自动开机进系统（想开机按电源键即可）',
+    usbChargerNeedCore: '引导程序有新版本，请先点上方「更新引导」再开启',
+    usbChargerChecking: '正在检查引导版本…',
+    usbChargerOnOk: '已开启：关机插电将直接显示充电画面',
+    usbChargerOffOk: '已关闭：恢复原厂插电自动开机',
+    gotoEntries: '管理已装系统 ›',
+    gotoEntriesImport: '去添加系统镜像',
+    gotoEntriesManage: '管理待安装系统',
+    capStagedNote: '尚未写入设备 · 已选好 {count} 个系统（约 {size}），点击上方「{action}」即可生效',
+    capStagedNoActionNote: '尚未写入设备 · 已选好 {count} 个系统（约 {size}）',
+    capEmptyNote: '尚未安装多系统引导 · 点下方「+ 添加」导入第一个系统镜像即可开始',
+    capEmptyMigrateNote: '检测到旧版 SunUEFI 引导 · 点上方「立即升级」自动保留 Linux，也可先点下方「+ 添加」加入更多系统',
+    capForeignNote: '检测到其他工具改过启动分区，请先刷回同版本原厂 boot 再安装',
+    routeDirect: '直进 {name}',
+    routeMenuSec: '{name} · {sec}秒',
+    tileKindAndroid: '安卓系统',
+    tileKindAuxos: 'Windows 引导（AuxiliaryOS）',
+    tileKindSunuefi: 'Linux 引导（SunUEFI）',
+    tileKindUefi: '第三方 UEFI 引导',
+    tileHiddenLockedDesc: '已在选单中隐藏，取消隐藏后才能设为默认系统',
+    defaultTag: '默认启动',
+    actHideBlockedDefault: '当前默认系统不能隐藏，请先在「启动选择」换一个默认系统',
+    saveOnly: '保存设置',
     saveReboot: '保存并重启',
-    entriesTitle: '系统条目与 UEFI 管理',
-    entriesSub: '增删条目、瞬时显示/隐藏、统一升级任意 UEFI / AuxOS',
-    entriesSubStaging: '安装前可自由增删要导入的 UEFI / 系统镜像（已选 {count} 项 · 约 {size}，暂不写入 BOOT）',
-    entriesSubStagingEmpty: '尚未选择任何条目，点击右上角「+ 新增」导入 .uefi / SunUEFI / AuxiliaryOS / UEFI 镜像',
-    entriesSubMigrateEmpty: '可直接点击上方「立即升级」保留原 SunUEFI 的 LINUX，或点右上角「+ 新增」添加更多镜像',
-    entriesSubForeign: '当前 BOOT 存在不支持的外部引导，需先刷回同版本原厂 BOOT 后才可编辑或安装',
-    addEntryBtn: '+ 新增',
-    androidFixedDesc: '原厂 Android GKI 内核 · 始终包含',
+    entriesTitle: '已安装的系统',
+    entriesSub: '添加、更新、隐藏或删除开机选单里的系统',
+    entriesSubStaging: '安装前可以先挑好要装的系统镜像（已选 {count} 个 · 约 {size}，暂不写入分区）',
+    entriesSubStagingEmpty: '还没添加系统，点右上角「+ 添加」导入 Windows / Linux / macOS 等启动镜像',
+    entriesSubMigrateEmpty: '点上方「立即升级」即可保留原来的 Linux，也可以点右上角「+ 添加」再多加几个系统',
+    entriesSubForeign: '启动分区被其他工具修改过，请先刷回同版本原厂 boot 后再操作',
+    addEntryBtn: '+ 添加',
+    androidFixedDesc: '安卓系统 · 始终保留',
     hiddenTag: '已隐藏',
     stagedTag: '待安装',
-    bootEmptyTitle: '当前为原厂 Android 引导',
-    bootEmptyDesc: '尚未安装多系统引导到 BOOT；安装完成后此处将自动同步已装入的系统条目',
-    bootEmptyMigrateTitle: '当前为 SunUEFI 合体引导',
-    bootEmptyMigrateDesc: '尚未升级至 MultiBoot v2；点击上方「立即升级」完成迁移后，此处将同步全部系统条目',
-    bootEmptyForeignTitle: '检测到不支持的外部引导',
-    bootEmptyForeignDesc: '为保证安全，请先刷回同版本原厂 BOOT 后再安装 MultiBoot v2',
-    chipStagedCount: '待装 {n} UEFI',
-    chipStagedEmpty: '未选 UEFI',
+    bootEmptyTitle: '当前是单系统安卓引导',
+    bootEmptyDesc: '还没有安装多系统引导；去「系统管理」添加镜像并安装后，这里就能切换默认系统',
+    bootEmptyMigrateTitle: '检测到旧版 SunUEFI 引导',
+    bootEmptyMigrateDesc: '点上方「立即升级」即可平滑迁到新版，并自动保留原来的 Linux 系统',
+    bootEmptyForeignTitle: '检测到其他工具的引导',
+    bootEmptyForeignDesc: '为了安全，请先刷回同版本原厂 boot 再安装本助手',
+    chipStagedCount: '待装 {n} 个',
+    chipStagedEmpty: '未选镜像',
     actHide: '在选单中隐藏',
     actShow: '在选单中显示',
-    actUpgrade: '升级 UEFI 镜像',
-    actRemove: '移除条目',
-    addModalTitle: '新增 OS / UEFI 条目',
-    customUefiLbl: '导入 UEFI / 系统镜像',
-    customUefiHint: '自动识别 .uefi / SunUEFI 合体或 Fastboot 镜像 / AuxiliaryOS .img / 自带 BootShim 的 UEFI 镜像（含 ANDROID! 封装）',
-    pickFileBtn: '从存储选择文件…',
-    entryNameLbl: '卡片名称 (最多15字符)',
-    entryNameHint: '仅支持 1~15 位英文、数字、空格及 - _ . +',
-    nameErrEmpty: '条目名称不能为空',
-    nameErrChars: '仅支持英文、数字、空格及 - _ . +（开机选单仅内置 ASCII 矢量字库）',
-    nameErrAlnum: '至少需要包含一个英文字母或数字',
-    nameErrLen: '条目名称不能超过 15 个字符',
-    nameErrReserved: '名称 ANDROID 已保留给默认 Android 系统',
-    nameErrDup: '已存在同名条目「{name}」，请换一个名称',
-    entryIconLbl: '图标样式',
-    directWinOpt: '自动启动 Windows',
-    directWinSeconds: 'AuxiliaryOS 菜单显示秒数',
-    directWinHint: '0 秒隐藏 AuxiliaryOS 菜单。关闭直启后保留原有菜单。',
+    actUpgrade: '替换 / 更新镜像',
+    actRemove: '移除系统',
+    addModalTitle: '添加系统',
+    customUefiLbl: '选择启动镜像文件',
+    customUefiHint: '直接选常见系统的启动镜像即可（支持 Windows 的 AuxiliaryOS、Linux 的 SunUEFI、macOS / 第三方 UEFI 的 .img 或 .uefi 文件）',
+    pickFileBtn: '从平板存储选择文件…',
+    entryNameLbl: '开机选单里显示的名字（最多 15 字符）',
+    entryNameHint: '支持英文、数字、空格及 - _ . +（开机界面暂只支持英文和数字）',
+    nameErrEmpty: '请填写系统名称',
+    nameErrChars: '仅支持英文、数字、空格及 - _ . +（开机界面暂只支持英文和数字）',
+    nameErrAlnum: '至少要包含一个英文字母或数字',
+    nameErrLen: '名称不能超过 15 个字符',
+    nameErrReserved: 'ANDROID 已保留给安卓系统，请换个名字',
+    nameErrDup: '已经有一个叫「{name}」的系统了，请换个名字',
+    entryIconLbl: '显示图标',
+    directWinOpt: '自动进入 Windows（跳过中间菜单）',
+    directWinSeconds: 'AuxiliaryOS 菜单停留秒数',
+    directWinHint: '填 0 秒直接进 Windows；关闭开关则保留原菜单。',
     directWinInvalid: '请输入 0 到 60 之间的整数。',
-    directWinSettings: 'Windows 直启设置',
-    directWinSaved: 'Windows 直启设置已保存',
-    directWinLiveOnly: '当前 BOOT 已更新。模块缓存没有相同条目，重新安装多系统时请检查条目。',
-    directWinSave: '保存直启设置',
-    directWinScriptWarning: '直启脚本需要更新。请保存设置，更新这个条目的脚本。',
-    confirmAddBtn: '写入并添加到 BOOT',
+    directWinSettings: 'Windows 自动启动设置',
+    directWinSaved: 'Windows 启动设置已保存',
+    directWinLiveOnly: '当前启动分区已更新。本地备份里没有对应文件，重装时请留意检查。',
+    directWinSave: '保存设置',
+    directWinScriptWarning: '这个 Windows 镜像的直启脚本需要更新，点下方保存即可自动升级。',
+    confirmAddBtn: '添加到多系统',
     confirmAddStagedBtn: '加入待安装列表',
-    upgModalTitle: '升级条目 · {name}',
-    upgHint: '自动识别并转换为统一 PIANO-UEFIv1 格式后替换当前条目',
-    applyUpgBtn: '应用升级',
-    applyUpgStagedBtn: '替换待安装条目',
-    restoreBtn: '还原原厂 BOOT',
-    restoreDesc: '恢复未修改的官方启动引导',
-    pickerTitle: '选择 UEFI / 系统镜像',
+    upgModalTitle: '更新镜像 · {name}',
+    upgHint: '选择新版启动镜像，将自动替换当前系统的引导文件',
+    applyUpgBtn: '立即更新',
+    applyUpgStagedBtn: '替换待安装文件',
+    restoreBtn: '还原原厂引导',
+    restoreDesc: '移除多系统选单，恢复到官方原样（不影响数据）',
+    pickerTitle: '选择启动镜像文件',
     dirDownload: 'Download',
     dirInternal: '内部存储',
     parentDir: '返回上一级',
-    dirEmpty: '此目录暂无 .uefi / .img / .bin / .fd 文件',
-    dirLoading: '正在读取目录…',
+    dirEmpty: '这个文件夹里没有可用的镜像文件（.img / .uefi / .bin / .fd）',
+    dirLoading: '正在打开文件夹…',
     cancel: '取消',
     confirm: '确认',
-    stReady: '多系统 v2 已就绪',
+    stReady: '多系统已就绪',
     stStock: '当前为原厂引导',
-    stMigrate: '检测到 SunUEFI 合体引导（可无损升级）',
-    stMismatch: '内核不一致，请先重启',
-    stForeign: '存在不支持的外部引导',
+    stMigrate: '检测到 SunUEFI（可一键升级）',
+    stMismatch: '系统刚更新，请先重启',
+    stForeign: '检测到其他工具的引导',
     routeMenu: '多系统选单',
     routeNone: '未安装',
-    otaPreTitle: '发现待重启更新 ({slot})',
-    otaPreDesc: '重启前预装，更新后无缝保留多系统',
-    otaPreBtn: '预装到 {slot}',
-    otaPrePatchedTitle: '非活动槽位 ({slot}) 已预装',
-    otaPrePatchedDesc: '引导组件、条目和启动设置已同步',
-    otaPreStaleTitle: '非活动槽位 ({slot}) 待同步',
-    otaPreStaleDesc: '引导组件、条目或启动设置已与当前槽位不同。切换槽位前可以重新同步。',
-    otaPreStaleBtn: '同步 {slot}',
-    otaRestoreBtn: '撤销预装',
-    otaRestoreTitle: '撤销 {slot} 的预装？',
-    otaRestoreBody: '将非活动槽位的 BOOT 恢复为原厂镜像。',
-    otaRestoreOk: '已还原 {slot} 的原厂 BOOT',
-    otaInProgTitle: '系统更新写入中 ({slot})…',
-    otaInProgDesc: '请等系统提示重启后再点刷新',
-    otaPostTitle: '系统已更新为原厂引导',
-    otaPostDesc: '一键恢复写入已缓存的 {count} 个条目（{names}）到槽位 {slot}',
+    otaPreTitle: '系统刚下载了更新（槽位 {slot}）',
+    otaPreDesc: '重启前先点这里适配一下，系统更新完多系统不会丢',
+    otaPreBtn: '提前适配 {slot}',
+    otaPrePatchedTitle: '更新槽位（{slot}）已提前适配',
+    otaPrePatchedDesc: '放心重启更新系统，多系统和设置都会保留',
+    otaPreStaleTitle: '更新槽位（{slot}）配置有变化',
+    otaPreStaleDesc: '你刚才改过系统或启动设置，重启前可以再同步一次。',
+    otaPreStaleBtn: '重新同步 {slot}',
+    otaRestoreBtn: '撤销适配',
+    otaRestoreTitle: '撤销槽位 {slot} 的多系统适配？',
+    otaRestoreBody: '会把槽位 {slot} 恢复回原厂官方引导。',
+    otaRestoreOk: '已把槽位 {slot} 还原为原厂引导',
+    otaInProgTitle: '系统更新正在写入（{slot}）…',
+    otaInProgDesc: '请等系统提示可以重启后，再回到这里点刷新',
+    otaPostTitle: '系统更新覆盖了多系统引导',
+    otaPostDesc: '一键恢复之前备份的 {count} 个系统（{names}）到当前槽位 {slot}',
     otaPostBtn: '一键恢复',
-    otaPostConfirmTitle: '恢复 MultiBoot v2 到槽位 {slot}？',
-    otaPostConfirmBody: '将保留当前 Android 原厂内核并恢复写入 {count} 个缓存条目（{names}），写入后自动 96 MB 读回校验。',
+    otaPostConfirmTitle: '恢复多系统引导到槽位 {slot}？',
+    otaPostConfirmBody: '保留当前安卓系统，重新装回 {count} 个系统（{names}），写完后自动校验完整。',
     otaNotInstTitle: '尚未安装多系统引导',
-    otaNotInstDesc: '已暂存 {count} 个条目（{names}），确认后一键写入槽位 {slot}',
-    otaNotInstEmptyDesc: '请先在「条目管理」导入至少一个 UEFI / 系统镜像后再安装',
+    otaNotInstDesc: '已挑好 {count} 个系统（{names}），点一下即可安装到槽位 {slot}',
+    otaNotInstEmptyDesc: '请先去「系统管理」添加至少一个系统镜像，再回来安装',
     otaNotInstBtn: '立即安装',
-    otaGoImportBtn: '去导入条目',
-    otaMigTitle: '可一键无损升级为 MultiBoot v2',
-    otaMigDesc: '已校验原厂内核，升级将自动保留并导入原 SunUEFI 中的 LINUX 条目',
-    otaMigStagedDesc: '已校验原厂内核，升级将一并写入「条目管理」中的 {count} 个条目（{names}），并自动保留去重原 SunUEFI 的 LINUX',
+    otaGoImportBtn: '去添加系统',
+    otaMigTitle: '可一键无损升级到新版多系统',
+    otaMigDesc: '保留安卓并自动带上原来的 Linux，不用重新找镜像',
+    otaMigStagedDesc: '自动保留原来的 Linux，同时把你刚挑的 {count} 个系统（{names}）一起装进去',
     otaMigBtn: '立即升级',
-    otaMigConfirmBody: '将无损还原原厂内核并升级至 MultiBoot v2，自动保留并导入原 SunUEFI 中的 LINUX 条目，写入后自动 96 MB 读回校验。',
-    otaMigConfirmStagedBody: '将无损还原原厂内核并升级至 MultiBoot v2，一并写入「条目管理」中的 {count} 个条目（{names}）并自动保留去重原 SunUEFI 的 LINUX，写入后自动 96 MB 读回校验。',
-    otaMigAutoImportedOk: '已升级至 MultiBoot v2，并自动导入保留条目：{names}',
-    otaCoreTitle: '引导组件待同步',
-    otaCoreDesc: '检测到 {components} 与当前模块版本不一致；同步后保留全部已安装条目。',
-    otaCoreBtn: '同步引导组件',
-    otaComponentSelector: '多系统 Selector',
-    otaComponentPogo: 'Pogo 键盘固件',
-    entryCacheErrorTitle: '引导条目缓存更新失败',
-    entryCacheErrorDesc: '无法从当前 BOOT 重建条目缓存。检查可用空间后刷新页面。',
-    entrySourceBoot: '从 BOOT 读取',
-    installTitle: '安装 / 同步 MultiBoot v2？',
-    installBody: '将保留当前 Android 原厂内核并写入最新条目表，写入后自动 96 MB 读回校验。',
-    installFirstTitle: '安装 MultiBoot v2 到槽位 {slot}？',
-    installFirstBody: '将保留当前 Android 原厂内核并写入已选 {count} 个 UEFI 条目（{names}），写入后自动 96 MB 读回校验。',
-    installInactTitle: '预装到非活动槽位 ({slot})？',
-    installInactBody: '不影响当前运行槽位，完成后即可放心重启更新。',
-    removeTitle: '移除条目 {name}？',
-    removeBody: '将从 BOOT 中移除该 UEFI 载荷并释放空间（可随时重新添加）。',
-    restoreTitle: '还原原厂 BOOT？',
-    restoreBody: '将移除多系统选单，恢复为未修改的官方引导。',
-    validating: '正在统一检测 UEFI / 镜像格式…',
+    otaMigConfirmBody: '保留安卓并升级到新版多系统，自动保留原有 Linux，写完后自动校验完整。',
+    otaMigConfirmStagedBody: '升级到新版多系统，自动保留原有 Linux 并写入待安装的 {count} 个系统（{names}），写完后自动校验完整。',
+    otaMigAutoImportedOk: '升级完成，已自动保留：{names}',
+    otaCoreTitle: '引导程序有新版本',
+    otaCoreDesc: '发现 {components} 有更新；点击更新不会影响已装的任何系统。',
+    otaCoreBtn: '更新引导',
+    otaComponentSelector: '开机选单程序',
+    otaComponentPogo: '磁吸键盘驱动',
+    entryCacheErrorTitle: '本地备份刷新失败',
+    entryCacheErrorDesc: '无法同步本地系统备份，请检查存储空间是否已满后刷新重试。',
+    entrySourceBoot: '已在启动分区中',
+    installTitle: '更新多系统引导？',
+    installBody: '保留安卓和所有已装系统，更新引导程序并自动校验完整。',
+    installFirstTitle: '安装多系统到槽位 {slot}？',
+    installFirstBody: '保留安卓并装入已选的 {count} 个系统（{names}），写完后自动校验完整。',
+    installInactTitle: '提前适配槽位 {slot}？',
+    installInactBody: '只处理待重启的更新槽位，不影响当前系统，完成后即可放心重启更新。',
+    removeTitle: '移除「{name}」？',
+    removeBody: '只从开机选单移除并腾出启动空间，不会删除系统盘里的文件，以后随时可以重新加回来。',
+    restoreTitle: '还原原厂引导？',
+    restoreBody: '将移除开机多系统选单，恢复为官方原厂启动方式（不会删除个人数据）。',
+    validating: '正在识别镜像文件…',
     validPrefix: '✓ 已识别 · ',
-    invalidPrefix: '✕ 无法识别：',
-    working: '正在处理，请勿断电…',
-    savedOk: '启动方式已保存',
-    hiddenOk: '已更新选单显示状态',
-    hiddenEntryOk: '已隐藏 {name}（开机选单中不显示）',
-    shownEntryOk: '已恢复显示 {name}',
-    addedOk: '已添加新条目并写入 BOOT',
-    upgradedOk: '条目 UEFI 已升级完成',
-    removedOk: '已移除条目并释放 BOOT 空间',
+    invalidPrefix: '✕ 无法使用：',
+    working: '正在写入，请勿重启或断电…',
+    savedOk: '启动设置已保存',
+    hiddenOk: '选单显示已更新',
+    hiddenEntryOk: '已隐藏「{name}」（开机选单中不显示）',
+    shownEntryOk: '已恢复显示「{name}」',
+    addedOk: '已添加并生效',
+    upgradedOk: '系统镜像已更新',
+    removedOk: '已移除并释放空间',
     stagedAddedOk: '已加入待安装列表',
     stagedRemovedOk: '已从待安装列表移除',
-    stagedUpgradedOk: '已更新待安装条目',
-    rebooting: '正在重启…',
-    installOk: 'MultiBoot v2 已就绪',
-    installInactOk: '非活动槽位 {slot} 已预装完成',
-    restoreOk: '已还原原厂 BOOT',
-    needManager: '请在 KernelSU / SukiSU / Magisk 中打开',
+    stagedUpgradedOk: '已替换待安装文件',
+    rebooting: '正在重启平板…',
+    installOk: '多系统已安装完成',
+    installInactOk: '槽位 {slot} 已提前适配完成',
+    restoreOk: '已还原为原厂引导',
+    needManager: '请在 KernelSU / SukiSU / Magisk 管理器内打开本页面',
     timeout: '操作超时，请重试',
     failed: '操作失败',
     progWorkingBtn: '处理中，请勿断电…',
     progDoneBtn: '完成',
     progCloseBtn: '关闭',
-    progInit: '正在初始化操作…',
-    progOpSave: '保存开机方式',
-    progOpReboot: '保存开机方式并重启',
-    progOpVis: '切换选单显示状态',
-    progOpAdd: '新增系统条目',
-    progOpUpg: '升级系统条目',
-    progOpRemove: '移除系统条目',
-    progOpInstall: '安装 / 同步 MultiBoot v2',
-    progOpInact: '预装非活动槽位 ({slot})',
-    progOpRestore: '还原原厂 BOOT',
+    progInit: '正在准备…',
+    progOpSave: '保存启动设置',
+    progOpReboot: '保存设置并重启',
+    progOpVis: '调整选单显示',
+    progOpAdd: '添加新系统',
+    progOpUpg: '更新系统镜像',
+    progOpRemove: '移除系统',
+    progOpInstall: '安装 / 更新多系统引导',
+    progOpInact: '提前适配更新槽位 ({slot})',
+    progOpRestore: '还原原厂引导',
   },
   en: {
-    subtitle: 'Xiaomi Pad 8 Pro · MultiBoot v2',
+    subtitle: 'Xiaomi Pad 8 Pro · Multi-Boot',
     reading: 'Loading…',
-    deepChecking: 'Checking OTA & integrity…',
+    deepChecking: 'Checking system status…',
     slotPrefix: 'Slot ',
     navBoot: 'Boot',
-    navEntries: 'Entries',
-    bootCapLbl: 'BOOT Partition Space (96 MB)',
-    bootTitle: 'Default Boot Entry',
-    bootSub: 'Choose what starts by default on next boot',
-    bootVolHint: 'Press any volume key after the boot logo appears to enter the multi-boot menu',
-    usbChargerTitle: 'Auto Off-Mode Charging on Plug-In',
-    usbChargerDesc: 'Enter stock charging screen when plugged in after shutdown from any OS (power key boots normally)',
-    usbChargerNeedCore: 'Installed MultiBoot Selector differs from this module. Sync boot components above to enable.',
-    usbChargerChecking: 'Checking boot component version…',
-    usbChargerOnOk: 'Enabled auto off-mode charging on USB plug-in',
-    usbChargerOffOk: 'Disabled auto off-mode charging (stock auto-boot on plug-in)',
-    gotoEntries: 'Manage ›',
-    gotoEntriesImport: 'Go to Entries to Import',
-    gotoEntriesManage: 'Manage Staged Entries',
-    capStagedNote: 'Not flashed yet · {count} staged ({size}). Tap "{action}" above to write BOOT.',
-    capStagedNoActionNote: 'Not flashed yet · {count} staged ({size}).',
-    capEmptyNote: 'MultiBoot not installed yet · Tap "+ Add" below to import your first UEFI / OS image.',
-    capEmptyMigrateNote: 'SunUEFI combined BOOT detected · Tap "Upgrade Now" above to keep LINUX, or tap "+ Add" below for more entries.',
-    capForeignNote: 'Unsupported external wrapper detected. Flash the matching stock BOOT before installing MultiBoot v2.',
-    optMenu: 'Multi-Boot Menu',
-    optMenuDesc: 'Auto Android in 5s',
-    routeDefaultPrefix: 'Default ',
-    tileKindAndroid: 'Stock Android GKI',
-    tileKindAuxos: 'AuxiliaryOS · Windows',
-    tileKindSunuefi: 'SunUEFI · Linux',
-    tileKindUefi: 'UEFI Image',
-    tileHiddenDesc: 'Hidden in menu (still starts directly as default)',
+    navEntries: 'Systems',
+    bootCapLbl: 'Boot Partition Space (96 MB)',
+    bootTitle: 'Default System',
+    bootSub: 'Choose which system starts by default and how long the boot menu waits',
+    bootTimeoutTitle: 'Boot Menu Wait Time',
+    bootTimeoutSub: '0s skips the menu and boots right away; 1–60s shows the menu with a countdown',
+    secUnit: 's',
+    presetDirect: '0s · Direct',
+    preset3s: '3s',
+    preset5s: '5s',
+    preset10s: '10s',
+    bootTimeoutInvalid: 'Enter a whole number from 0 to 60',
+    bootTimeoutNeedCore: 'Boot menu update available — tap "Update Boot Menu" above before using this option',
+    bootTimeoutChecking: 'Checking boot menu version…',
+    bootVolHint: '0s direct boot: hold only the power button for ~1.5s as the screen turns on until the bottom bar fills to open the menu',
+    bootVolHintLegacy: 'Older boot menu installed — press Volume keys at startup to open the menu until updated',
+    bootAllHiddenHint: 'All other systems are hidden — startup will go straight to Android',
+    bootMenuHint: 'Shows the boot menu for {sec}s with {name} selected, then starts automatically',
+    usbChargerTitle: 'Charge Only When Plugged In Off',
+    usbChargerDesc: 'Show the stock charging screen instead of auto-booting when plugged in while powered off (press Power to boot)',
+    usbChargerNeedCore: 'Boot menu update available — tap "Update Boot Menu" above to enable',
+    usbChargerChecking: 'Checking boot menu version…',
+    usbChargerOnOk: 'Enabled: plugging in while off will show the charging screen',
+    usbChargerOffOk: 'Disabled: restored stock auto-boot on plug-in',
+    gotoEntries: 'Manage Systems ›',
+    gotoEntriesImport: 'Add System Images',
+    gotoEntriesManage: 'Manage Queued Systems',
+    capStagedNote: 'Not installed yet · {count} queued ({size}). Tap "{action}" above to install.',
+    capStagedNoActionNote: 'Not installed yet · {count} queued ({size}).',
+    capEmptyNote: 'Multi-boot not installed yet · Tap "+ Add" below to import your first system image.',
+    capEmptyMigrateNote: 'SunUEFI detected · Tap "Upgrade Now" above to keep Linux automatically, or tap "+ Add" to include more systems.',
+    capForeignNote: 'Another tool modified the boot partition. Flash stock boot first before installing.',
+    routeDirect: 'Direct {name}',
+    routeMenuSec: '{name} · {sec}s',
+    tileKindAndroid: 'Android',
+    tileKindAuxos: 'Windows Boot (AuxiliaryOS)',
+    tileKindSunuefi: 'Linux Boot (SunUEFI)',
+    tileKindUefi: 'Custom UEFI Boot',
+    tileHiddenLockedDesc: 'Hidden from menu — unhide to set as default',
+    defaultTag: 'Default',
+    actHideBlockedDefault: 'Cannot hide the default system — choose another default system first',
     saveOnly: 'Save',
     saveReboot: 'Save & Reboot',
-    entriesTitle: 'OS Entries & Unified UEFI Manager',
-    entriesSub: 'Add/remove entries, instant show/hide, upgrade any UEFI / AuxOS',
-    entriesSubStaging: 'Import UEFI / OS images before install ({count} selected · ~{size}, not flashed yet)',
-    entriesSubStagingEmpty: 'No entries selected yet. Tap "+ Add" to import a .uefi / SunUEFI / AuxiliaryOS / UEFI image.',
-    entriesSubMigrateEmpty: 'Tap "Upgrade Now" above to keep the SunUEFI LINUX entry, or tap "+ Add" to stage more images.',
-    entriesSubForeign: 'Unsupported external BOOT wrapper detected. Flash stock BOOT before editing or installing.',
+    entriesTitle: 'Installed Systems',
+    entriesSub: 'Add, update, hide, or remove systems in the boot menu',
+    entriesSubStaging: 'Pick the systems to install ({count} queued · ~{size}, nothing flashed yet)',
+    entriesSubStagingEmpty: 'No systems added yet — tap "+ Add" to pick a Windows, Linux, macOS, or UEFI boot image',
+    entriesSubMigrateEmpty: 'Tap "Upgrade Now" above to keep your existing Linux, or tap "+ Add" to include more systems',
+    entriesSubForeign: 'Boot partition was modified by another tool. Flash stock boot first to continue.',
     addEntryBtn: '+ Add',
-    androidFixedDesc: 'Stock Android GKI kernel · Always included',
+    androidFixedDesc: 'Android · Always kept',
     hiddenTag: 'Hidden',
-    stagedTag: 'Staged',
-    bootEmptyTitle: 'Running Stock Android BOOT',
-    bootEmptyDesc: 'MultiBoot is not installed yet. Boot targets will sync automatically after installation.',
-    bootEmptyMigrateTitle: 'Running SunUEFI Combined BOOT',
-    bootEmptyMigrateDesc: 'Not upgraded to MultiBoot v2 yet. Tap "Upgrade Now" above to migrate and sync all boot entries here.',
-    bootEmptyForeignTitle: 'Unsupported External BOOT Wrapper',
-    bootEmptyForeignDesc: 'For safety, flash the matching stock BOOT before installing MultiBoot v2.',
-    chipStagedCount: '{n} UEFI staged',
-    chipStagedEmpty: 'No UEFI selected',
+    stagedTag: 'Queued',
+    bootEmptyTitle: 'Running Single-OS Android Boot',
+    bootEmptyDesc: 'Multi-boot is not installed yet. Go to Systems to add images and install.',
+    bootEmptyMigrateTitle: 'Legacy SunUEFI Detected',
+    bootEmptyMigrateDesc: 'Tap "Upgrade Now" above to upgrade cleanly while keeping your existing Linux.',
+    bootEmptyForeignTitle: 'Unsupported Boot Modification',
+    bootEmptyForeignDesc: 'For safety, flash matching stock boot first before installing.',
+    chipStagedCount: '{n} queued',
+    chipStagedEmpty: 'No images',
     actHide: 'Hide from menu',
     actShow: 'Show in menu',
-    actUpgrade: 'Upgrade UEFI image',
-    actRemove: 'Remove entry',
-    addModalTitle: 'Add OS / UEFI Entry',
-    customUefiLbl: 'Import a UEFI / OS Image',
-    customUefiHint: 'Auto-detects .uefi / SunUEFI combined or Fastboot .img / AuxiliaryOS .img / UEFI images with BootShim (raw or ANDROID!)',
-    pickFileBtn: 'Choose File from Storage…',
-    entryNameLbl: 'Card Name (max 15 chars)',
-    entryNameHint: '1–15 ASCII chars: A–Z, 0–9, space, - _ . +',
-    nameErrEmpty: 'Entry name cannot be empty',
-    nameErrChars: 'Allowed: A–Z, 0–9, space, - _ . + (Pre-UEFI uses ASCII vector font)',
-    nameErrAlnum: 'Must include at least one letter or digit',
-    nameErrLen: 'Name cannot exceed 15 characters',
-    nameErrReserved: '"ANDROID" is reserved for Entry 0',
-    nameErrDup: 'Entry "{name}" already exists',
-    entryIconLbl: 'Icon Style',
-    directWinOpt: 'Start Windows automatically',
-    directWinSeconds: 'AuxiliaryOS menu duration in seconds',
-    directWinHint: 'Use 0 to hide the AuxiliaryOS menu. Turning off direct boot keeps the original menu.',
+    actUpgrade: 'Update image',
+    actRemove: 'Remove system',
+    addModalTitle: 'Add System',
+    customUefiLbl: 'Choose a Boot Image',
+    customUefiHint: 'Pick a supported boot image directly (Windows AuxiliaryOS, Linux SunUEFI, macOS / UEFI .img or .uefi)',
+    pickFileBtn: 'Browse Tablet Storage…',
+    entryNameLbl: 'Label in Boot Menu (max 15 chars)',
+    entryNameHint: 'Letters, numbers, space, and - _ . + (boot screen supports English/ASCII only)',
+    nameErrEmpty: 'Enter a system name',
+    nameErrChars: 'Use letters, numbers, space, or - _ . + (boot screen supports ASCII only)',
+    nameErrAlnum: 'Include at least one letter or number',
+    nameErrLen: 'Keep the name within 15 characters',
+    nameErrReserved: '"ANDROID" is reserved for Android',
+    nameErrDup: '"{name}" already exists — choose another name',
+    entryIconLbl: 'Icon',
+    directWinOpt: 'Boot straight into Windows',
+    directWinSeconds: 'AuxiliaryOS menu wait time (seconds)',
+    directWinHint: 'Set 0s to skip the AuxiliaryOS menu; turn off to keep the original menu.',
     directWinInvalid: 'Enter a whole number from 0 to 60.',
-    directWinSettings: 'Windows direct boot settings',
-    directWinSaved: 'Windows direct boot settings saved',
-    directWinLiveOnly: 'Current BOOT updated. No matching cached entry was found. Check your entries before reinstalling.',
-    directWinSave: 'Save direct boot settings',
-    directWinScriptWarning: 'The direct boot script needs an update. Save to update this entry.',
-    confirmAddBtn: 'Import & Write to BOOT',
-    confirmAddStagedBtn: 'Add to Install Queue',
-    upgModalTitle: 'Upgrade Entry · {name}',
-    upgHint: 'Auto-detects and converts to unified PIANO-UEFIv1 container',
-    applyUpgBtn: 'Apply Upgrade',
-    applyUpgStagedBtn: 'Update Staged Entry',
-    restoreBtn: 'Restore Stock BOOT',
-    restoreDesc: 'Remove MultiBoot and restore stock image',
-    pickerTitle: 'Choose UEFI / OS Image',
+    directWinSettings: 'Windows Auto-Boot Settings',
+    directWinSaved: 'Windows auto-boot settings saved',
+    directWinLiveOnly: 'Boot partition updated. Local backup did not match — check your list before reinstalling.',
+    directWinSave: 'Save Settings',
+    directWinScriptWarning: 'The auto-boot script for this Windows entry needs an update. Tap Save to refresh it.',
+    confirmAddBtn: 'Add to Boot Menu',
+    confirmAddStagedBtn: 'Add to Queue',
+    upgModalTitle: 'Update Image · {name}',
+    upgHint: 'Pick a newer boot image to replace this system',
+    applyUpgBtn: 'Update Now',
+    applyUpgStagedBtn: 'Replace Queued File',
+    restoreBtn: 'Restore Stock Boot',
+    restoreDesc: 'Remove the multi-boot menu and return to official stock boot',
+    pickerTitle: 'Choose Boot Image',
     dirDownload: 'Download',
     dirInternal: 'Storage',
     parentDir: 'Parent Folder',
-    dirEmpty: 'No .uefi / .img / .bin / .fd files here',
-    dirLoading: 'Loading folder…',
+    dirEmpty: 'No boot images (.img / .uefi / .bin / .fd) in this folder',
+    dirLoading: 'Opening folder…',
     cancel: 'Cancel',
     confirm: 'Confirm',
-    stReady: 'MultiBoot v2 Ready',
-    stStock: 'Stock BOOT',
-    stMigrate: 'SunUEFI Combined Boot Detected',
-    stMismatch: 'Kernel Mismatch — Reboot First',
-    stForeign: 'Unsupported External Wrapper',
-    routeMenu: 'Multi-Boot Menu',
+    stReady: 'Multi-Boot Ready',
+    stStock: 'Stock Boot',
+    stMigrate: 'SunUEFI Detected (Ready to Upgrade)',
+    stMismatch: 'System Updated — Reboot First',
+    stForeign: 'Unsupported Boot Modification',
+    routeMenu: 'Boot Menu',
     routeNone: 'Not Installed',
-    otaPreTitle: 'Pending OTA Update ({slot})',
-    otaPreDesc: 'Patch before rebooting to keep MultiBoot',
-    otaPreBtn: 'Patch {slot}',
-    otaPrePatchedTitle: 'Inactive Slot ({slot}) Patched',
-    otaPrePatchedDesc: 'Boot components, entries and boot settings are in sync',
-    otaPreStaleTitle: 'Inactive Slot ({slot}) Out of Sync',
-    otaPreStaleDesc: 'Boot components, entries or boot settings differ from the active slot. Sync again before switching slots.',
+    otaPreTitle: 'System Update Ready ({slot})',
+    otaPreDesc: 'Adapt slot {slot} before rebooting so multi-boot survives the update',
+    otaPreBtn: 'Adapt {slot}',
+    otaPrePatchedTitle: 'Update Slot ({slot}) Ready',
+    otaPrePatchedDesc: 'Safe to reboot — multi-boot and all settings will stay intact',
+    otaPreStaleTitle: 'Update Slot ({slot}) Needs Sync',
+    otaPreStaleDesc: 'Your systems or boot settings changed — sync again before rebooting.',
     otaPreStaleBtn: 'Sync {slot}',
-    otaRestoreBtn: 'Undo patch',
-    otaRestoreTitle: 'Undo patch on {slot}?',
-    otaRestoreBody: 'Restore the original stock BOOT on the inactive slot.',
-    otaRestoreOk: 'Stock BOOT restored on {slot}',
-    otaInProgTitle: 'OTA Installing ({slot})…',
-    otaInProgDesc: 'Wait until system prompts to reboot',
-    otaPostTitle: 'Stock BOOT After Update',
-    otaPostDesc: 'Restore {count} cached entries ({names}) to slot {slot} in one tap',
+    otaRestoreBtn: 'Undo',
+    otaRestoreTitle: 'Undo multi-boot on slot {slot}?',
+    otaRestoreBody: 'Restores official stock boot on slot {slot}.',
+    otaRestoreOk: 'Restored stock boot on slot {slot}',
+    otaInProgTitle: 'System Update Installing ({slot})…',
+    otaInProgDesc: 'Wait until the system asks to reboot, then refresh here',
+    otaPostTitle: 'System Update Reset Boot Partition',
+    otaPostDesc: 'Restore your {count} backed-up systems ({names}) to slot {slot} in one tap',
     otaPostBtn: 'Restore Now',
-    otaPostConfirmTitle: 'Restore MultiBoot v2 to Slot {slot}?',
-    otaPostConfirmBody: 'Wraps stock Android kernel with {count} cached entries ({names}) and verifies full 96 MB readback.',
-    otaNotInstTitle: 'MultiBoot Not Installed Yet',
-    otaNotInstDesc: '{count} staged entries ({names}) ready — write MultiBoot v2 to slot {slot}',
-    otaNotInstEmptyDesc: 'Import at least one UEFI / OS image on the Entries page before installing',
+    otaPostConfirmTitle: 'Restore Multi-Boot to Slot {slot}?',
+    otaPostConfirmBody: 'Keeps your Android system and restores {count} systems ({names}) with full verification.',
+    otaNotInstTitle: 'Multi-Boot Not Installed Yet',
+    otaNotInstDesc: '{count} systems ({names}) queued — tap to install to slot {slot}',
+    otaNotInstEmptyDesc: 'Go to Systems and add at least one boot image before installing',
     otaNotInstBtn: 'Install Now',
-    otaGoImportBtn: 'Go to Entries',
-    otaMigTitle: 'Ready to Upgrade to MultiBoot v2',
-    otaMigDesc: 'Stock kernel verified; upgrading automatically preserves and imports the SunUEFI LINUX entry',
-    otaMigStagedDesc: 'Stock kernel verified; upgrading writes {count} staged entries ({names}) and keeps/deduplicates the SunUEFI LINUX entry',
+    otaGoImportBtn: 'Go to Systems',
+    otaMigTitle: 'Ready to Upgrade to Multi-Boot',
+    otaMigDesc: 'Keeps Android and automatically brings over your existing Linux',
+    otaMigStagedDesc: 'Keeps your existing Linux and installs {count} queued systems ({names})',
     otaMigBtn: 'Upgrade Now',
-    otaMigConfirmBody: 'Losslessly upgrades to MultiBoot v2 while automatically preserving and importing the SunUEFI LINUX entry, with full 96 MB readback verification.',
-    otaMigConfirmStagedBody: 'Losslessly upgrades to MultiBoot v2, writes {count} staged entries ({names}) while keeping/deduplicating the SunUEFI LINUX entry, and verifies full 96 MB readback.',
-    otaMigAutoImportedOk: 'Upgraded to MultiBoot v2 and auto-imported: {names}',
-    otaCoreTitle: 'Boot Components Out of Sync',
-    otaCoreDesc: '{components} in BOOT differs from this module. Syncing keeps all installed entries.',
-    otaCoreBtn: 'Sync Boot Components',
-    otaComponentSelector: 'MultiBoot Selector',
-    otaComponentPogo: 'Pogo keyboard firmware',
-    entryCacheErrorTitle: 'Could Not Refresh the Entry Cache',
-    entryCacheErrorDesc: 'The entry cache could not be rebuilt from BOOT. Check available storage and refresh.',
-    entrySourceBoot: 'Read from BOOT',
-    installTitle: 'Install / Sync MultiBoot v2?',
-    installBody: 'Wraps stock BOOT with 96 MB readback verification.',
-    installFirstTitle: 'Install MultiBoot v2 to Slot {slot}?',
-    installFirstBody: 'Wraps stock Android kernel with {count} selected UEFI entries ({names}) and verifies full 96 MB readback.',
-    installInactTitle: 'Patch Inactive Slot ({slot})?',
-    installInactBody: 'Active slot stays untouched. Safe to reboot after.',
-    removeTitle: 'Remove {name}?',
-    removeBody: 'Removes this UEFI payload from BOOT and frees space.',
-    restoreTitle: 'Restore Stock BOOT?',
-    restoreBody: 'Removes MultiBoot and restores original stock BOOT.',
-    validating: 'Inspecting UEFI / OS image…',
-    validPrefix: '✓ Valid · ',
-    invalidPrefix: '✕ Invalid: ',
-    working: 'Processing, keep device powered…',
-    savedOk: 'Boot mode saved',
+    otaMigConfirmBody: 'Upgrades cleanly while keeping Android and your existing Linux, with full verification.',
+    otaMigConfirmStagedBody: 'Upgrades cleanly, keeping your existing Linux and adding {count} queued systems ({names}), with full verification.',
+    otaMigAutoImportedOk: 'Upgraded and kept: {names}',
+    otaCoreTitle: 'Boot Menu Update Available',
+    otaCoreDesc: 'Updated {components} ready — updating keeps all your installed systems.',
+    otaCoreBtn: 'Update Boot Menu',
+    otaComponentSelector: 'boot menu',
+    otaComponentPogo: 'keyboard driver',
+    entryCacheErrorTitle: 'Could Not Refresh Local Backup',
+    entryCacheErrorDesc: 'Failed to sync local entry backup. Check free storage and refresh.',
+    entrySourceBoot: 'Installed in boot',
+    installTitle: 'Update Multi-Boot?',
+    installBody: 'Keeps Android and all systems while updating the boot menu with full verification.',
+    installFirstTitle: 'Install Multi-Boot to Slot {slot}?',
+    installFirstBody: 'Keeps Android and installs {count} systems ({names}) with full verification.',
+    installInactTitle: 'Adapt Update Slot ({slot})?',
+    installInactBody: 'Active slot stays untouched. Safe to reboot and finish your system update after.',
+    removeTitle: 'Remove "{name}"?',
+    removeBody: 'Removes this system from the boot menu and frees boot space (your OS files on disk are untouched).',
+    restoreTitle: 'Restore Stock Boot?',
+    restoreBody: 'Removes the boot menu and returns to official stock startup (personal data is untouched).',
+    validating: 'Checking image file…',
+    validPrefix: '✓ Ready · ',
+    invalidPrefix: '✕ Unsupported: ',
+    working: 'Writing — do not power off…',
+    savedOk: 'Boot settings saved',
     hiddenOk: 'Menu visibility updated',
-    hiddenEntryOk: 'Hidden {name} from boot menu',
-    shownEntryOk: 'Showing {name} in boot menu',
-    addedOk: 'Entry added and written to BOOT',
-    upgradedOk: 'Entry UEFI upgraded',
-    removedOk: 'Entry removed and BOOT space freed',
+    hiddenEntryOk: 'Hidden "{name}" from boot menu',
+    shownEntryOk: 'Showing "{name}" in boot menu',
+    addedOk: 'System added',
+    upgradedOk: 'System image updated',
+    removedOk: 'System removed',
     stagedAddedOk: 'Added to install queue',
-    stagedRemovedOk: 'Removed from install queue',
-    stagedUpgradedOk: 'Staged entry updated',
-    rebooting: 'Rebooting…',
-    installOk: 'MultiBoot v2 ready',
-    installInactOk: 'Inactive slot {slot} patched',
-    restoreOk: 'Stock BOOT restored',
-    needManager: 'Open inside KernelSU / SukiSU / Magisk',
-    timeout: 'Timed out',
+    stagedRemovedOk: 'Removed from queue',
+    stagedUpgradedOk: 'Queued file updated',
+    rebooting: 'Rebooting tablet…',
+    installOk: 'Multi-boot is ready',
+    installInactOk: 'Update slot {slot} is ready',
+    restoreOk: 'Stock boot restored',
+    needManager: 'Open this page inside KernelSU / SukiSU / Magisk',
+    timeout: 'Timed out — please try again',
     failed: 'Action failed',
-    progWorkingBtn: 'Processing, keep powered…',
+    progWorkingBtn: 'Working — do not power off…',
     progDoneBtn: 'Done',
     progCloseBtn: 'Close',
-    progInit: 'Initializing operation…',
-    progOpSave: 'Saving Boot Mode',
-    progOpReboot: 'Saving Boot Mode & Rebooting',
-    progOpVis: 'Updating Menu Visibility',
-    progOpAdd: 'Adding OS / UEFI Entry',
-    progOpUpg: 'Upgrading Entry UEFI',
-    progOpRemove: 'Removing OS Entry',
-    progOpInstall: 'Installing / Syncing MultiBoot v2',
-    progOpInact: 'Patching Inactive Slot ({slot})',
-    progOpRestore: 'Restoring Stock BOOT',
+    progInit: 'Preparing…',
+    progOpSave: 'Saving Boot Settings',
+    progOpReboot: 'Saving Settings & Rebooting',
+    progOpVis: 'Updating Visibility',
+    progOpAdd: 'Adding System',
+    progOpUpg: 'Updating System Image',
+    progOpRemove: 'Removing System',
+    progOpInstall: 'Installing / Updating Multi-Boot',
+    progOpInact: 'Adapting Update Slot ({slot})',
+    progOpRestore: 'Restoring Stock Boot',
   }
 };
 
@@ -402,9 +430,15 @@ let lang = (navigator.language || '').toLowerCase().startsWith('en') ? 'en' : 'z
 let activePage = 'boot'; /* 'boot' (default) | 'entries' */
 let cbCounter = 0;
 let curStatus = null;
-let selectedTarget = 'menu'; /* 'menu' or 'entry:0'..'entry:5' */
+let selectedTarget = 'entry:0'; /* 'entry:0'..'entry:5' */
+let selectedTimeout = 5; /* 0..60 seconds; 0 = direct boot */
+let timeoutInputValid = true;
 let busy = false;
 let deepLoading = false;
+let statusMutationSeq = 0;
+let refreshSeq = 0;
+let addInspectSeq = 0;
+let upgInspectSeq = 0;
 let pendingModalFn = null;
 let pendingOtaFn = null;
 let curBrowseDir = '/sdcard/Download';
@@ -421,7 +455,10 @@ const $ = (id) => document.getElementById(id);
 const t = (k) => (I18N[lang] && I18N[lang][k]) || k;
 const fmt = (k, map) => {
   let s = t(k);
-  Object.keys(map || {}).forEach((key) => { s = s.replace(new RegExp('\\{' + key + '\\}', 'g'), map[key]); });
+  Object.keys(map || {}).forEach((key) => {
+    const val = String(map[key]);
+    s = s.replace(new RegExp('\\{' + key + '\\}', 'g'), () => val);
+  });
   return s;
 };
 const fmtSize = (b) => {
@@ -451,7 +488,7 @@ function execAction(action, ...args) {
   return new Promise((resolve, reject) => {
     const cb = 'piano_mb_cb_' + (++cbCounter);
     const ms = action === 'quick-status' ? 45000
-      : (action === 'fast-status' || action === 'browse-dir' || action === 'set-hidden' || action === 'switch' || action === 'start-op' || action === 'poll-op') ? 15000 : 180000;
+      : (action === 'fast-status' || action === 'browse-dir' || action === 'set-hidden' || action === 'set-usb-charger' || action === 'switch' || action === 'start-op' || action === 'poll-op') ? 15000 : 180000;
     const timer = setTimeout(() => { delete window[cb]; reject(new Error(t('timeout'))); }, ms);
     window[cb] = (code, stdout, stderr) => {
       clearTimeout(timer);
@@ -545,8 +582,43 @@ function entrySourceText(entry) {
   return entry.source_label || '';
 }
 
+function getSavedDefaultEntryId(st) {
+  if (!st || !st.wrapped) return 0;
+  if (typeof st.default_entry === 'number' && Number.isFinite(st.default_entry)) {
+    return st.default_entry;
+  }
+  const tNum = Number(st.target || 0);
+  return tNum > 0 ? (tNum - 1) : 0;
+}
+
+function getSavedBootTimeout(st) {
+  if (!st || !st.wrapped) return 5;
+  if (typeof st.boot_timeout_sec === 'number' && Number.isFinite(st.boot_timeout_sec)) {
+    return Math.max(0, Math.min(60, Math.trunc(st.boot_timeout_sec)));
+  }
+  return Number(st.target || 0) === 0 ? 5 : 0;
+}
+
+function syncBootDraftFromStatus(st) {
+  if (!st || !st.wrapped) {
+    selectedTarget = 'entry:0';
+    selectedTimeout = 5;
+    timeoutInputValid = true;
+    return;
+  }
+  selectedTarget = 'entry:' + getSavedDefaultEntryId(st);
+  selectedTimeout = getSavedBootTimeout(st);
+  timeoutInputValid = true;
+}
+
+function needsUpdatedSelectorForBoot(targetKey, timeoutSec) {
+  if (timeoutSec === 0) return targetKey !== 'entry:0';
+  if (targetKey === 'entry:0' && timeoutSec === 5) return false;
+  return true;
+}
+
 function bootTileDesc(entry) {
-  if (entry.hidden) return t('tileHiddenDesc');
+  if (entry.hidden) return t('tileHiddenLockedDesc');
   if (entry.kind === 'android') return t('tileKindAndroid');
   if (entry.kind === 'auxos') return t('tileKindAuxos');
   if (entry.kind === 'uefi_sunuefi') return t('tileKindSunuefi');
@@ -558,13 +630,18 @@ function renderBootModes(st) {
   grid.innerHTML = '';
   const live = installedEntries(st);
   const actionBar = $('boot-action-bar');
+  const timeoutBox = $('boot-timeout-box');
+  const timeoutInp = $('inp-boot-timeout');
+  const timeoutWarn = $('boot-timeout-warn');
   const volHint = $('boot-vol-hint');
+  const volHintText = $('boot-vol-hint-text');
   const usbRow = $('boot-usb-chg-row');
   const usbChk = $('chk-usb-charger');
 
   /* Boot mode list is strictly bound to entries actually installed in BOOT */
   if (!st || !st.wrapped || live.length === 0) {
     if (actionBar) actionBar.classList.add('hidden');
+    if (timeoutBox) timeoutBox.classList.add('hidden');
     if (volHint) volHint.classList.add('hidden');
     if (usbRow) usbRow.classList.add('hidden');
     const foreignBlocked = !!(st && st.foreign_wrapper && !st.foreign_restorable);
@@ -600,6 +677,7 @@ function renderBootModes(st) {
   }
 
   if (actionBar) actionBar.classList.remove('hidden');
+  if (timeoutBox) timeoutBox.classList.remove('hidden');
   if (usbRow && usbChk) {
     const selChecking = typeof st.same_selector !== 'boolean';
     const selMatched = st.same_selector === true;
@@ -617,36 +695,39 @@ function renderBootModes(st) {
     }
   }
 
-  /* Ensure selectedTarget still exists in live BOOT entries */
-  if (selectedTarget !== 'menu' && !live.some((e) => ('entry:' + e.id) === selectedTarget)) {
-    selectedTarget = 'menu';
+  /* Ensure selectedTarget exists in live BOOT entries and is not hidden (interlock) */
+  const curEntry = live.find((e) => ('entry:' + e.id) === selectedTarget);
+  if (!curEntry || curEntry.hidden) {
+    selectedTarget = 'entry:0';
   }
-  if (volHint) volHint.classList.toggle('hidden', selectedTarget === 'menu');
+  const activeEntry = live.find((e) => ('entry:' + e.id) === selectedTarget) || live[0];
 
   const disabled = busy || !st.wrapped;
 
-  const makeTile = (targetKey, iconKey, title, desc, isHidden) => {
+  const makeTile = (entry) => {
+    const targetKey = 'entry:' + entry.id;
+    const isHidden = !!entry.hidden;
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'mode-tile';
+    btn.className = 'mode-tile' + (isHidden ? ' is-locked-hidden' : '');
     btn.setAttribute('role', 'radio');
     btn.setAttribute('data-target', targetKey);
     btn.setAttribute('aria-checked', selectedTarget === targetKey ? 'true' : 'false');
-    btn.disabled = disabled;
-    const ic = ICON_SVG[iconKey] || ICON_SVG.uefi;
-    const cls = ICON_CLS[iconKey] || 'uefi-ic';
+    btn.disabled = disabled || isHidden;
+    const ic = ICON_SVG[entry.icon] || ICON_SVG.uefi;
+    const cls = ICON_CLS[entry.icon] || 'uefi-ic';
     btn.innerHTML =
       '<div class="tile-icon ' + cls + '" aria-hidden="true">' + ic + '</div>' +
       '<div class="tile-copy"><div class="tile-title-row"><strong></strong></div><span class="tile-desc"></span></div>' +
       '<span class="radio-dot"></span>';
-    btn.querySelector('strong').textContent = title;
+    btn.querySelector('strong').textContent = entry.name;
     if (isHidden) {
       const hb = document.createElement('span');
       hb.className = 'badge warn';
       hb.textContent = t('hiddenTag');
       btn.querySelector('.tile-title-row').appendChild(hb);
     }
-    btn.querySelector('.tile-desc').textContent = desc;
+    btn.querySelector('.tile-desc').textContent = bootTileDesc(entry);
     btn.addEventListener('click', () => {
       if (btn.disabled) return;
       selectedTarget = targetKey;
@@ -655,19 +736,65 @@ function renderBootModes(st) {
     return btn;
   };
 
-  grid.appendChild(makeTile('menu', 'menu', t('optMenu'), t('optMenuDesc'), false));
-  live.forEach((e) => {
-    const tKey = 'entry:' + e.id;
-    grid.appendChild(makeTile(tKey, e.icon, e.name, bootTileDesc(e), !!e.hidden));
+  live.forEach((e) => grid.appendChild(makeTile(e)));
+
+  /* Sync Boot Menu Timeout Controls */
+  if (timeoutInp) {
+    timeoutInp.disabled = disabled;
+    if (document.activeElement !== timeoutInp) {
+      timeoutInp.value = String(selectedTimeout);
+    }
+    timeoutInp.classList.toggle('invalid', !timeoutInputValid);
+  }
+  document.querySelectorAll('#timeout-presets .tchip').forEach((btn) => {
+    const sec = Number(btn.getAttribute('data-sec'));
+    btn.disabled = disabled;
+    btn.classList.toggle('active', timeoutInputValid && selectedTimeout === sec);
   });
+
+  const selChecking = typeof st.same_selector !== 'boolean';
+  const needCore = timeoutInputValid && needsUpdatedSelectorForBoot(selectedTarget, selectedTimeout);
+  const blockedByCore = needCore && !selChecking && st.same_selector !== true;
+  if (timeoutWarn) {
+    if (!timeoutInputValid) {
+      timeoutWarn.textContent = t('bootTimeoutInvalid');
+      timeoutWarn.classList.remove('hidden');
+    } else if (needCore && selChecking) {
+      timeoutWarn.textContent = t('bootTimeoutChecking');
+      timeoutWarn.classList.remove('hidden');
+    } else if (blockedByCore) {
+      timeoutWarn.textContent = t('bootTimeoutNeedCore');
+      timeoutWarn.classList.remove('hidden');
+    } else {
+      timeoutWarn.textContent = '';
+      timeoutWarn.classList.add('hidden');
+    }
+  }
+
+  if (volHint && volHintText) {
+    volHint.classList.remove('hidden');
+    const visibleCount = live.filter((e) => !e.hidden).length;
+    if (visibleCount < 2 && st.same_selector !== false) {
+      volHintText.textContent = t('bootAllHiddenHint');
+    } else if (selectedTimeout === 0) {
+      volHintText.textContent = st.same_selector === false ? t('bootVolHintLegacy') : t('bootVolHint');
+    } else {
+      volHintText.textContent = fmt('bootMenuHint', {
+        sec: selectedTimeout,
+        name: activeEntry ? activeEntry.name : 'ANDROID',
+      });
+    }
+  }
 }
 
 function renderEntriesList(st, entries, canMutate, canSwitch) {
   const list = $('entries-list');
   list.innerHTML = '';
   const isWrapped = !!(st && st.wrapped);
+  const savedDefaultId = isWrapped ? getSavedDefaultEntryId(st) : -1;
 
   entries.forEach((e) => {
+    const isDefaultEntry = isWrapped && e.id === savedDefaultId;
     const row = document.createElement('div');
     row.className = 'entry-row' + (e.hidden ? ' is-hidden' : '');
 
@@ -690,6 +817,13 @@ function renderEntriesList(st, entries, canMutate, canSwitch) {
     kb.className = 'badge' + (e.id === 0 ? ' muted' : '');
     kb.textContent = KIND_LABEL[e.kind] || 'UEFI';
     tline.appendChild(kb);
+
+    if (isDefaultEntry) {
+      const db = document.createElement('span');
+      db.className = 'badge default';
+      db.textContent = t('defaultTag');
+      tline.appendChild(db);
+    }
 
     if (e.staged) {
       const sb = document.createElement('span');
@@ -721,14 +855,16 @@ function renderEntriesList(st, entries, canMutate, canSwitch) {
       const acts = document.createElement('div');
       acts.className = 'entry-acts';
 
-      /* 1. Instant Show / Hide toggle (only when installed in BOOT) */
+      /* 1. Instant Show / Hide toggle (only when installed in BOOT; locked if default) */
       if (isWrapped) {
+        const lockHide = isDefaultEntry && !e.hidden;
         const bVis = document.createElement('button');
         bVis.type = 'button';
         bVis.className = 'act-btn' + (e.hidden ? ' active' : '');
-        bVis.title = e.hidden ? t('actShow') : t('actHide');
+        bVis.title = lockHide ? t('actHideBlockedDefault') : (e.hidden ? t('actShow') : t('actHide'));
+        bVis.setAttribute('aria-label', bVis.title);
         bVis.innerHTML = e.hidden ? SVG_EYE_OFF : SVG_EYE;
-        bVis.disabled = !canSwitch;
+        bVis.disabled = !canSwitch || lockHide;
         bVis.addEventListener('click', () => toggleEntryHidden(e));
         acts.appendChild(bVis);
       }
@@ -814,9 +950,17 @@ function renderState() {
   $('cap-slot').textContent = slotTxt;
   let routeTxt = '-';
   if (st) {
-    if (!st.wrapped) routeTxt = t('routeNone');
-    else if (st.target === 0 || st.target_name === 'menu') routeTxt = t('routeMenu');
-    else routeTxt = t('routeDefaultPrefix') + String(st.target_name || '').toUpperCase();
+    if (!st.wrapped) {
+      routeTxt = t('routeNone');
+    } else {
+      const defIdx = getSavedDefaultEntryId(st);
+      const toSec = getSavedBootTimeout(st);
+      const liveDef = installedEntries(st).find((e) => Number(e.id) === defIdx);
+      const defName = String((liveDef && liveDef.name) || st.default_entry_name || 'ANDROID').toUpperCase();
+      routeTxt = toSec === 0
+        ? fmt('routeDirect', { name: defName })
+        : fmt('routeMenuSec', { name: defName, sec: toSec });
+    }
   }
   $('chip-route').textContent = routeTxt;
   const tabBadge = $('tab-entries-badge');
@@ -989,8 +1133,14 @@ function renderState() {
   renderBootModes(st);
   renderEntriesList(st, entries, canMutateEntries, canSwitch);
 
-  $('btn-save').disabled = !canSwitch;
-  $('btn-reboot').disabled = !canSwitch;
+  const selChecking = !!(st && st.wrapped && typeof st.same_selector !== 'boolean');
+  const bootNeedCore = !!(st && st.wrapped && timeoutInputValid &&
+    needsUpdatedSelectorForBoot(selectedTarget, selectedTimeout));
+  const bootCoreBlocked = bootNeedCore && (selChecking || st.same_selector !== true);
+  const canSaveBoot = canSwitch && timeoutInputValid && !bootCoreBlocked;
+
+  $('btn-save').disabled = !canSaveBoot;
+  $('btn-reboot').disabled = !canSaveBoot;
   $('btn-add-entry').disabled = !canMutateEntries || entries.length >= 6;
   $('btn-refresh').disabled = busy || deepLoading;
   $('top-loader').classList.toggle('hidden', !(busy || deepLoading));
@@ -1101,18 +1251,22 @@ function closeProgressModal() {
 
 function applyRequestDelta(res) {
   if (!curStatus || !res || typeof res !== 'object') return;
+  statusMutationSeq++;
   if (typeof res.target === 'number') curStatus.target = res.target;
   if (typeof res.target_name === 'string') curStatus.target_name = res.target_name;
+  if (typeof res.default_entry === 'number') curStatus.default_entry = res.default_entry;
+  if (typeof res.default_entry_name === 'string') curStatus.default_entry_name = res.default_entry_name;
+  if (typeof res.boot_timeout_sec === 'number') curStatus.boot_timeout_sec = res.boot_timeout_sec;
   if (typeof res.sequence === 'number') curStatus.sequence = res.sequence;
   if (typeof res.hidden_mask === 'number') curStatus.hidden_mask = res.hidden_mask;
   if (typeof res.usb_charger_mode === 'boolean') curStatus.usb_charger_mode = res.usb_charger_mode;
   if (Array.isArray(res.entries) && res.entries.length > 0) curStatus.entries = res.entries;
-  const tNum = Number(curStatus.target || 0);
-  selectedTarget = tNum === 0 ? 'menu' : ('entry:' + (tNum - 1));
+  syncBootDraftFromStatus(curStatus);
 }
 
 function applyHeavyDelta(res, action) {
   if (!curStatus || !res || typeof res !== 'object') return false;
+  statusMutationSeq++;
   if (Array.isArray(res.config_entries)) curStatus.config_entries = res.config_entries;
   if (res.staged_only) return true;
   if (action === 'install-inactive' || action === 'restore-inactive') return false;
@@ -1129,13 +1283,18 @@ function applyHeavyDelta(res, action) {
     curStatus.usb_charger_mode = false;
     curStatus.target = 0;
     curStatus.target_name = 'none';
+    curStatus.default_entry = 0;
+    curStatus.default_entry_name = 'android';
+    curStatus.boot_timeout_sec = 5;
     curStatus.boot_used_bytes = 0;
     curStatus.boot_free_bytes = 0;
     curStatus.ota_state = 'not_installed';
-    selectedTarget = 'menu';
+    curStatus.generation = '';
+    syncBootDraftFromStatus(curStatus);
     return true;
   }
   if (res.wrapped) {
+    if (typeof res.generation === 'string' && res.generation) curStatus.generation = res.generation;
     curStatus.wrapped = true;
     curStatus.partial = false;
     curStatus.foreign_wrapper = false;
@@ -1158,11 +1317,14 @@ function applyHeavyDelta(res, action) {
   if (typeof res.entry_count === 'number') curStatus.entry_count = res.entry_count;
   if (typeof res.hidden_mask === 'number') curStatus.hidden_mask = res.hidden_mask;
   if (typeof res.usb_charger_mode === 'boolean') curStatus.usb_charger_mode = res.usb_charger_mode;
-  if (typeof res.target === 'number') {
-    curStatus.target = res.target;
-    selectedTarget = res.target === 0 ? 'menu' : ('entry:' + (res.target - 1));
-  }
+  if (typeof res.target === 'number') curStatus.target = res.target;
   if (typeof res.target_name === 'string') curStatus.target_name = res.target_name;
+  if (typeof res.default_entry === 'number') curStatus.default_entry = res.default_entry;
+  if (typeof res.default_entry_name === 'string') curStatus.default_entry_name = res.default_entry_name;
+  if (typeof res.boot_timeout_sec === 'number') curStatus.boot_timeout_sec = res.boot_timeout_sec;
+  if (typeof res.target === 'number' || typeof res.default_entry === 'number' || typeof res.boot_timeout_sec === 'number') {
+    syncBootDraftFromStatus(curStatus);
+  }
   if (typeof res.boot_used_bytes === 'number') curStatus.boot_used_bytes = res.boot_used_bytes;
   if (typeof res.boot_free_bytes === 'number') curStatus.boot_free_bytes = res.boot_free_bytes;
   if (typeof res.boot_max_bytes === 'number') curStatus.boot_max_bytes = res.boot_max_bytes;
@@ -1394,12 +1556,14 @@ function openAddModal() {
 }
 
 function closeAddModal() {
+  addInspectSeq++;
   armModalCloseGuard(350);
   $('add-modal').classList.add('hidden');
 }
 
 async function onAddFilePicked(path, name) {
   closePicker();
+  const reqSeq = ++addInspectSeq;
   addFile = null;
   $('add-staged-name').textContent = name;
   $('add-staged-result').textContent = t('validating');
@@ -1407,6 +1571,7 @@ async function onAddFilePicked(path, name) {
   $('add-form').classList.add('hidden');
   try {
     const r = await execAction('inspect-uefi', path);
+    if (reqSeq !== addInspectSeq) return;
     if (r && r.valid) {
       addFile = { path, name, info: r };
       $('add-staged').className = 'aux-staged ok';
@@ -1422,6 +1587,7 @@ async function onAddFilePicked(path, name) {
       $('add-staged-result').textContent = t('invalidPrefix') + ((r && r.error) || t('failed'));
     }
   } catch (e) {
+    if (reqSeq !== addInspectSeq) return;
     $('add-staged').className = 'aux-staged err';
     $('add-staged-result').textContent = t('invalidPrefix') + (e.message || t('failed'));
   }
@@ -1466,6 +1632,7 @@ async function openWindowsDirectSettings(entry) {
 }
 
 function closeUpgradeModal() {
+  upgInspectSeq++;
   armModalCloseGuard(350);
   $('upgrade-modal').classList.add('hidden');
   upgTarget = null;
@@ -1474,10 +1641,12 @@ function closeUpgradeModal() {
 async function onUpgradeFilePicked(path, fileName) {
   closePicker();
   if (!upgTarget) return;
-  upgTarget.path = path;
-  upgTarget.fileName = fileName;
-  upgTarget.info = null;
-  $('upg-title').textContent = fmt('upgModalTitle', { name: upgTarget.name });
+  const reqSeq = ++upgInspectSeq;
+  const target = upgTarget;
+  target.path = path;
+  target.fileName = fileName;
+  target.info = null;
+  $('upg-title').textContent = fmt('upgModalTitle', { name: target.name });
   $('upg-hint').textContent = t('upgHint');
   $('btn-confirm-upg').textContent = (curStatus && curStatus.wrapped) ? t('applyUpgBtn') : t('applyUpgStagedBtn');
   $('upg-staged-name').textContent = fileName;
@@ -1489,8 +1658,9 @@ async function onUpgradeFilePicked(path, fileName) {
 
   try {
     const r = await execAction('inspect-uefi', path);
+    if (reqSeq !== upgInspectSeq || upgTarget !== target) return;
     if (r && r.valid) {
-      upgTarget.info = r;
+      target.info = r;
       $('upg-staged').className = 'aux-staged ok';
       let desc = (r.source_format || r.kind) + ' · ' + fmtSize(r.file_bytes);
       $('upg-staged-result').textContent = t('validPrefix') + desc;
@@ -1501,6 +1671,7 @@ async function onUpgradeFilePicked(path, fileName) {
       $('upg-staged-result').textContent = t('invalidPrefix') + ((r && r.error) || t('failed'));
     }
   } catch (e) {
+    if (reqSeq !== upgInspectSeq || upgTarget !== target) return;
     $('upg-staged').className = 'aux-staged err';
     $('upg-staged-result').textContent = t('invalidPrefix') + (e.message || t('failed'));
   }
@@ -1588,7 +1759,11 @@ async function browseDir(dir) {
       list.appendChild(empty);
     }
   } catch (e) {
-    list.innerHTML = '<div class="p-empty">' + (e.message || t('failed')) + '</div>';
+    list.innerHTML = '';
+    const errDiv = document.createElement('div');
+    errDiv.className = 'p-empty';
+    errDiv.textContent = (e && e.message) || t('failed');
+    list.appendChild(errDiv);
   }
 }
 
@@ -1607,37 +1782,37 @@ function closeConfirm() {
 }
 
 async function refresh(useFastFirst = true) {
-  /* Stage 1: Instant fast-status (~60 ms) reads live BOOT metadata + selector/pogo
-   * match directly, reusing last-check.json when unchanged in this boot session. */
-  if (useFastFirst && !curStatus) {
-    deepLoading = true;
-    renderState();
-    try {
-      const fast = await execAction('fast-status');
-      if (fast && typeof fast.wrapped === 'boolean') {
-        curStatus = fast;
-        if (fast.wrapped) {
-          const tNum = Number(fast.target || 0);
-          selectedTarget = tNum === 0 ? 'menu' : ('entry:' + (tNum - 1));
-        } else {
-          selectedTarget = 'menu';
-        }
-        if (fast.needs_deep_check === false) {
-          deepLoading = false;
-          renderState();
-          return;
-        }
-        renderState();
-      }
-    } catch (_) {
-      /* fall through to full quick-status */
-    }
-  }
-  /* Stage 2: Non-blocking deep check (full 96 MiB integrity + B-slot OTA detection) */
+  const myRefreshSeq = ++refreshSeq;
   deepLoading = true;
   renderState();
   try {
+    /* Stage 1: Instant fast-status (~60 ms) reads live BOOT metadata + selector/pogo
+     * match directly, reusing last-check.json when unchanged in this boot session. */
+    if (useFastFirst && !curStatus) {
+      const mutBeforeFast = statusMutationSeq;
+      try {
+        const fast = await execAction('fast-status');
+        if (myRefreshSeq !== refreshSeq || mutBeforeFast !== statusMutationSeq) return;
+        if (fast && typeof fast.wrapped === 'boolean') {
+          curStatus = fast;
+          syncBootDraftFromStatus(fast);
+          if (fast.needs_deep_check === false) return;
+          renderState();
+        }
+      } catch (_) {
+        /* fall through to full quick-status */
+      }
+    }
+    /* Stage 2: Non-blocking deep check (full 96 MiB integrity + B-slot OTA detection) */
+    const mutBeforeDeep = statusMutationSeq;
     const st = await execAction('quick-status');
+    if (myRefreshSeq !== refreshSeq) return;
+    /* If a heavy mutation (repack/restore) happened while quick-status ran, discard stale snapshot */
+    if (mutBeforeDeep !== statusMutationSeq) {
+      const sameGen = curStatus && curStatus.wrapped && st && st.wrapped &&
+        curStatus.generation && curStatus.generation === st.generation;
+      if (!sameGen) return;
+    }
     /* Never clobber newer atomic request-page mutations made while deep check ran */
     if (curStatus && curStatus.wrapped && st && st.wrapped &&
         curStatus.generation && curStatus.generation === st.generation &&
@@ -1645,6 +1820,9 @@ async function refresh(useFastFirst = true) {
       st.sequence = curStatus.sequence;
       st.target = curStatus.target;
       st.target_name = curStatus.target_name;
+      st.default_entry = curStatus.default_entry;
+      st.default_entry_name = curStatus.default_entry_name;
+      st.boot_timeout_sec = curStatus.boot_timeout_sec;
       st.hidden_mask = curStatus.hidden_mask;
       st.usb_charger_mode = curStatus.usb_charger_mode;
       if (Array.isArray(st.entries)) {
@@ -1656,14 +1834,15 @@ async function refresh(useFastFirst = true) {
     }
     curStatus = st;
     if (st.wrapped) {
-      const tNum = Number(st.target || 0);
-      selectedTarget = tNum === 0 ? 'menu' : ('entry:' + (tNum - 1));
+      syncBootDraftFromStatus(st);
     }
   } catch (e) {
-    showToast(e.message || t('failed'), 'err');
+    if (myRefreshSeq === refreshSeq) showToast(e.message || t('failed'), 'err');
   } finally {
-    deepLoading = false;
-    renderState();
+    if (myRefreshSeq === refreshSeq) {
+      deepLoading = false;
+      renderState();
+    }
   }
 }
 
@@ -1727,10 +1906,48 @@ document.addEventListener('DOMContentLoaded', () => {
   $('btn-lang').addEventListener('click', () => { lang = lang === 'zh' ? 'en' : 'zh'; applyI18n(); });
   $('btn-refresh').addEventListener('click', () => { showToast(''); refresh(false); });
 
+  document.querySelectorAll('#timeout-presets .tchip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      const sec = Number(btn.getAttribute('data-sec'));
+      if (!Number.isInteger(sec) || sec < 0 || sec > 60) return;
+      selectedTimeout = sec;
+      timeoutInputValid = true;
+      const inp = $('inp-boot-timeout');
+      if (inp) inp.value = String(sec);
+      renderState();
+    });
+  });
+
+  $('inp-boot-timeout').addEventListener('input', (ev) => {
+    const raw = String(ev.target.value || '').trim();
+    if (/^\d+$/.test(raw)) {
+      const n = Number(raw);
+      if (Number.isInteger(n) && n >= 0 && n <= 60) {
+        selectedTimeout = n;
+        timeoutInputValid = true;
+        renderState();
+        return;
+      }
+    }
+    timeoutInputValid = false;
+    renderState();
+  });
+
+  $('inp-boot-timeout').addEventListener('blur', (ev) => {
+    if (timeoutInputValid) {
+      ev.target.value = String(selectedTimeout);
+    }
+  });
+
   $('btn-save').addEventListener('click', async () => {
+    if (!timeoutInputValid) {
+      showToast(t('bootTimeoutInvalid'), 'err');
+      return;
+    }
     setBusy(true);
     try {
-      const res = await execAction('switch', selectedTarget);
+      const res = await execAction('switch', selectedTarget, String(selectedTimeout));
       applyRequestDelta(res);
       showToast(t('savedOk'), 'ok');
       if (curStatus && curStatus.other_wrapped) refresh(false);
@@ -1744,11 +1961,18 @@ document.addEventListener('DOMContentLoaded', () => {
   $('chk-usb-charger').addEventListener('change', (e) => toggleUsbChargerMode(!!e.target.checked));
 
   $('btn-reboot').addEventListener('click', async () => {
+    if (!timeoutInputValid) {
+      showToast(t('bootTimeoutInvalid'), 'err');
+      return;
+    }
     setBusy(true);
     showToast(t('rebooting'), 'ok');
+    let unlockTimer = null;
     try {
-      await execAction('switch-reboot', selectedTarget);
+      await execAction('switch-reboot', selectedTarget, String(selectedTimeout));
+      unlockTimer = setTimeout(() => { setBusy(false); }, 10000);
     } catch (e) {
+      if (unlockTimer) clearTimeout(unlockTimer);
       showToast(e.message || t('failed'), 'err');
       setBusy(false);
     }

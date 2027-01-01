@@ -26,7 +26,7 @@ static int FindApid(uint16_t Ppid, unsigned Count, uint16_t *Result) {
     if (!PianoEarlyRead32(ARB_CORE + 0x2000 + 4*I, &Map)) return 0;
     if (!Map || ((Map >> 8) & 0xFFF) != Ppid) continue;
     if (!PianoEarlyRead32(ARB_CFG + 4*I, &Owner)) return 0;
-    if ((Owner & 7) == 0) { *Result = (uint16_t)I; Found = 1; }
+    if ((Owner & 7) == 0) { *Result = (uint16_t)I; Found = 1; break; }
   }
   return Found;
 }

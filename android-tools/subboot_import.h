@@ -87,7 +87,7 @@ static struct sunuefi_split_result inspect_sunuefi_split(const uint8_t *buf, siz
           uint64_t soff = sb_le64(m + 48), sbytes = sb_le64(m + 56), fbytes = sb_le64(m + 64);
           uint64_t aoff = sb_le64(m + 72), abytes = sb_le64(m + 80);
           if (sbytes >= 64u && sbytes <= SB_PAGE && fbytes >= 0x10000u &&
-              soff <= kbytes && sbytes + fbytes <= kbytes - soff &&
+              soff <= kbytes && sbytes <= kbytes - soff && fbytes <= kbytes - soff - sbytes &&
               aoff <= kbytes && abytes <= kbytes - aoff &&
               sb_verify_sunuefi_app(k + aoff, (size_t)abytes)) {
             r.valid = 1;
